@@ -128,3 +128,40 @@ emulator in the loop, and Xenia has no display controller and gets much else wro
   able to fail.
 - A change is done when the console's log shows its checks passing and the user has seen it on the screen, not when
   the build is green.
+
+## This app: Action
+
+Action is an original first-person, combined-arms military game: its own name, setting, factions, maps, art and
+sound. It is in the genre of large-scale battlefield shooters and **recreates none of them**: no existing game's
+names, characters, maps, art, music or look. If a request crosses that line, say so and offer the original version.
+
+**The two radii are the renderer's rule.** Inside the near radius (50 m to start, tuned on the console) everything is
+drawn at its best; past it, cheaper. Whatever crosses from one to the other changes **by its distance from the eye
+alone, never by time and never by where the view points**, over a blend the eye can't see, and the far look must
+average to the near look, so there is no line where one ends. What a frame draws is chosen in that frame from the
+eye as it then is, so a fast turn never shows an earlier frame's choice. New things (buildings, vehicles, infantry,
+effects, shadows) get a near and a far form under the same rule.
+
+What is here so far, stage 1, the ground alone:
+
+- `src/world.c`, `src/world.h`: the island, and which pieces of ground a frame draws at which level of detail
+  (`world_ranges`, `world_select`, the frustum). Plain C with no xsdk call, so `tests/host_test.c` runs it on GitHub's
+  machine: every part of the map drawn once, levels meeting in step, views leaving out only what they can't see.
+- `src/shaders/ground.vert`: slides a level's corners to the next level's places by distance. `ground.frag`: the
+  light from the map's pictures, the near radius's fine detail and its fade, the sea, the haze. `sky.*`: the sky.
+- `src/ground.c`: every piece of every level built once in GPU memory, the pictures, the draws.
+- `tools/bake.c`: runs **on GitHub's machine during the build** and makes the heights, the pictures and the hills'
+  baked shadows, which `src/assets.c` embeds. Anything slow to work out belongs there, not on the console, whose
+  CPU is some thirty times slower. The sun's direction (`WORLD_SUN_*`) is baked in, so it stands still for now.
+- `src/main.c`: the controls, the text, and the checks: four plain views read back at the start (frames 1 to 4 show
+  magenta and green for a moment), which fail on any hole or seam in the ground.
+
+What this app adds to the template's build (`.github/workflows/build.yml`): glslang, built once from
+`xenosworks/glslang-xenon` and cached, for `xsdk_add_shaders`; the step "Test what runs anywhere"; and the step "Bake
+the world". Shaders are GLSL 4.50 through xost, whose limits are in xsdk's `xenos-toolchain/docs/xsc.md`: no helper
+functions with control flow, `sin`/`cos` only within -pi to pi, 64 registers a shader, and GLSL's own keywords
+(`flat`, `sample`, `smooth`, `patch`) can't be names.
+
+The user dislikes art that looks made by code ("90s 3D"). The ground's pictures here are placeholders made by
+arithmetic; real, freely licensed photographic textures and models, fetched by the build with their licences
+recorded, are the plan, once the user has agreed the sources.

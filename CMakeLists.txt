@@ -1,4 +1,4 @@
-# An Xbox 360 app built with xSDK. It is only ever built by .github/workflows/build.yml, on GitHub's runners:
+# Action, an Xbox 360 game built with xSDK. It is only ever built by .github/workflows/build.yml, on GitHub's runners:
 #   cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=<xsdk>/cmake/xsdk.cmake -DXSDK_TOOLCHAIN=<prefix> \
 #     -DCMAKE_BUILD_TYPE=RelWithDebInfo
 #   cmake --build build
@@ -7,16 +7,39 @@
 cmake_minimum_required(VERSION 3.25)
 project(app C)
 
+# The workflow's "Bake the world" step fills this with tools/bake.c: the island's heights and the ground's pictures.
+set(ACTION_BAKED "${CMAKE_CURRENT_SOURCE_DIR}/baked" CACHE PATH "The folder tools/bake.c wrote the world into")
+set(ACTION_BAKED_FILES heights.bin normals.bin colours.bin detail.bin)
+set(ACTION_BAKED_PATHS "")
+foreach(file ${ACTION_BAKED_FILES})
+	if(NOT EXISTS "${ACTION_BAKED}/${file}")
+		message(FATAL_ERROR "ACTION_BAKED (\"${ACTION_BAKED}\") must hold ${file}, which tools/bake.c makes")
+	endif()
+	list(APPEND ACTION_BAKED_PATHS "${ACTION_BAKED}/${file}")
+endforeach()
+
 add_executable(app
+	src/assets.c
+	src/ground.c
 	src/main.c
+	src/world.c
 )
 set_target_properties(app PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 target_compile_options(app PRIVATE -Wall -Wextra -Werror)
 
-# GLSL and HLSL shaders go through xsdk_add_shaders(app a.vert a.frag), which writes app_shaders.h. HLSL needs
-# glslang-xenon, which the toolchain release doesn't hold yet (CLAUDE.md, "Not in the toolchain release").
-#
-# An app that keeps saves, or should show a name of its own on the dashboard, takes a title ID and a name:
-#   xsdk_add_xex(app TITLE_ID 0x12345678 NAME "My app" VERSION 1.0.0.0)
-# Without them it shares xsdk's default title ID, 0x5853444B, with every other title that has none.
-xsdk_add_xex(app)
+# The baked world is built into the .xex with #embed (src/assets.c).
+set_source_files_properties(src/assets.c PROPERTIES
+	COMPILE_OPTIONS "--embed-dir=${ACTION_BAKED}"
+	OBJECT_DEPENDS "${ACTION_BAKED_PATHS}")
+
+# GLSL goes through glslang and xost's compiler into app_shaders.h (src/ground.c). The workflow builds glslang, which
+# the toolchain release doesn't hold (CLAUDE.md, "Not in the toolchain release"), and puts it where xsdk looks for it.
+xsdk_add_shaders(app
+	src/shaders/ground.frag
+	src/shaders/ground.vert
+	src/shaders/sky.frag
+	src/shaders/sky.vert
+)
+
+# A title ID and a name of its own, so the dashboard shows it as Action and its saves, when it has any, are its own.
+xsdk_add_xex(app TITLE_ID 0x41435431 NAME "Action" VERSION 0.1.0.0)

@@ -28,6 +28,10 @@ env:
   # Where toolchain.yml built it.
   XSDK_HOME: /opt/xsdk
   GH_TOKEN: ${{ github.token }}
+  # What this app adds to the template's build: glslang for its shaders, from xsdk's own port
+  # (github.com/xenosworks/glslang-xenon; xsdk's docs/GETTING_STARTED.md, section 4), pinned to one commit, built
+  # once and then kept in the cache.
+  GLSLANG_SHA: d2f00185cf5feaa449f6e15c1894fb232b2b6bcd
 
 jobs:
   build:
@@ -89,6 +93,67 @@ jobs:
             compiles
           fi
           "$gcc" --version | head -n 1
+
+      - name: Name the caches
+        id: caches
+        run: |
+          set -euo pipefail
+          # glslang runs here, so its copy is good only for this runner image.
+          echo "glslang=glslang-$GLSLANG_SHA-${ImageOS:-linux}-$(uname -m)" >> "$GITHUB_OUTPUT"
+
+      - name: Look for glslang in the cache
+        id: glslang
+        uses: actions/cache/restore@v6
+        with:
+          path: /opt/xsdk/cache/glslang
+          key: ${{ steps.caches.outputs.glslang }}
+
+      - name: Build glslang
+        if: steps.glslang.outputs.cache-hit != 'true'
+        run: |
+          # xsdk's docs/GETTING_STARTED.md, section 4.
+          set -euo pipefail
+          src="$RUNNER_TEMP/glslang-xenon"
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/xenosworks/glslang-xenon.git "$GLSLANG_SHA"
+          git -C "$src" checkout -q FETCH_HEAD
+          (cd "$src" && python3 update_glslang_sources.py)
+          cmake -S "$src" -B "$src/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_OPT=ON \
+            -DSPIRV_SKIP_EXECUTABLES=ON -DGLSLANG_TESTS=OFF
+          cmake --build "$src/build"
+          mkdir -p "$XSDK_HOME/cache/glslang"
+          cp "$src/build/StandAlone/glslang" "$XSDK_HOME/cache/glslang/glslang"
+
+      - name: Keep glslang in the cache
+        if: steps.glslang.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: /opt/xsdk/cache/glslang
+          key: ${{ steps.caches.outputs.glslang }}
+
+      - name: Put glslang beside the toolchain
+        run: |
+          set -euo pipefail
+          # Where xsdk_add_shaders looks for it (xsdk's cmake/xsdk.cmake, XSDK_GLSLANG).
+          install -m 755 "$XSDK_HOME/cache/glslang/glslang" "$XSDK_HOME/xsdk-gcc/bin/glslang"
+          "$XSDK_HOME/xsdk-gcc/bin/glslang" --version | head -n 1
+
+      - name: Test what runs anywhere
+        run: |
+          set -euo pipefail
+          # The world and its two radii are plain C, so this machine checks them before the console has to
+          # (tests/host_test.c): every part of the map drawn once, and the levels of detail meeting in step.
+          cc -std=gnu17 -O2 -Wall -Wextra -Werror tests/host_test.c src/world.c -lm -o "$RUNNER_TEMP/host_test"
+          "$RUNNER_TEMP/host_test"
+
+      - name: Bake the world
+        run: |
+          set -euo pipefail
+          # The island's heights and the ground's pictures, worked out here and built into the .xex (tools/bake.c,
+          # src/assets.c), so the console starts by copying them.
+          cc -std=gnu17 -O2 -Wall -Wextra -Werror tools/bake.c src/world.c -lm -o "$RUNNER_TEMP/bake"
+          mkdir -p baked
+          "$RUNNER_TEMP/bake" baked
 
       - name: Build the app
         run: |
