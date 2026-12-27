@@ -3,9 +3,9 @@
 #
 # Fetches default.xex from this repository's "latest" release, which .github/workflows/build.yml publishes, and copies
 # it to the console over FTP: Hdd1:\Apps\<repository name>\default.xex. The repository's name comes from the git
+# remote, so this works unchanged in a copy of the template.
 #
 # With it goes scene.bin, the set the app reads from beside itself, whenever the console's copy isn't this build's.
-# remote, so this works unchanged in a copy of the template.
 #
 # The console's address is the argument, else XBOX_IP in the environment, else XBOX_IP in mac/.env, which git ignores.
 # The FTP password comes from the macOS Keychain (mac/setup-keychain.sh), else it's Aurora's default.
