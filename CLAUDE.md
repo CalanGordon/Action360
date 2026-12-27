@@ -96,8 +96,10 @@ Commit first; only commits ship.
 |---|---|
 | `mac/ship.sh [--rebuild] [--no-deploy] [ip]` | `git push`, then `watch-build.sh` |
 | `mac/watch-build.sh [--rebuild] [--no-deploy] [ip]` | follows the build of `HEAD` (`--rebuild` starts a new one first), prints a failed build's log up to its first error, runs `deploy.sh` on success, notifies |
-| `mac/deploy.sh [ip]` | downloads `latest`'s `default.xex`, checks its SHA-256, FTPs it to `Hdd1/Apps/<repo>/default.xex` |
+| `mac/deploy.sh [ip]` | downloads `latest`'s `default.xex` and `scene.bin`, checks their SHA-256, FTPs them to `Hdd1/Apps/<repo>/` |
 | `mac/log.sh [ip]` | prints `default.log` from the console |
+| `mac/previews.sh` | fetches the baker's pictures of the set from the latest build into `previews/` |
+| `mac/assets.sh` | writes `tools/assets.txt` and `ASSETS.md` from `tools/assets.want`, asking Poly Haven for each file |
 | `mac/cyberduck.sh [ip]` | opens `Hdd1/Apps/<repo>/` on the console in Cyberduck, for the user to copy by hand |
 | `mac/toolchain.sh [--force]` | starts and follows the Toolchain workflow (template repository only) |
 | `mac/setup-keychain.sh` | once: stores the console's FTP password in the Keychain |
@@ -142,26 +144,48 @@ average to the near look, so there is no line where one ends. What a frame draws
 eye as it then is, so a fast turn never shows an earlier frame's choice. New things (buildings, vehicles, infantry,
 effects, shadows) get a near and a far form under the same rule.
 
-What is here so far, stage 1, the ground alone:
+What is here so far: phase two, a set to test on.
 
-- `src/world.c`, `src/world.h`: the island, and which pieces of ground a frame draws at which level of detail
-  (`world_ranges`, `world_select`, the frustum). Plain C with no xsdk call, so `tests/host_test.c` runs it on GitHub's
-  machine: every part of the map drawn once, levels meeting in step, views leaving out only what they can't see.
-- `src/shaders/ground.vert`: slides a level's corners to the next level's places by distance. `ground.frag`: the
-  light from the map's pictures, the near radius's fine detail and its fade, the sea, the haze. `sky.*`: the sky.
-- `src/ground.c`: every piece of every level built once in GPU memory, the pictures, the draws.
-- `tools/bake.c`: runs **on GitHub's machine during the build** and makes the heights, the pictures and the hills'
-  baked shadows, which `src/assets.c` embeds. Anything slow to work out belongs there, not on the console, whose
-  CPU is some thirty times slower. The sun's direction (`WORLD_SUN_*`) is baked in, so it stands still for now.
-- `src/main.c`: the controls, the text, and the checks: four plain views read back at the start (frames 1 to 4 show
-  magenta and green for a moment), which fail on any hole or seam in the ground.
+- **The set** is a walled block of desert suburb in a valley ringed by mountains, some houses burnt, with a park, a
+  staging yard and a tank. It is built by the build, not by hand, from photographs and scans: `tools/assets.txt`
+  lists every file the build fetches (CC0, from Poly Haven; `ASSETS.md` credits each, and `mac/assets.sh` writes both
+  from `tools/assets.want`). The user agreed CC0 assets from Poly Haven and ambientCG; anything else needs asking.
+- **The baker**, `tools/bake*.c`, runs **on GitHub's machine during the build**: `bake_set.c` lays the set out (its
+  ground by regions, the lots, the streets, what stands where), `bake_house.c` builds a house a bay at a time,
+  `bake_tank.c` the tank, `bake_gltf.c` reads the models, `bake_mesh.c` makes each mesh's near and far forms
+  (meshoptimizer, fetched by the build), `bake_light.c` works out what each vertex sees of the sky and draws the
+  sun's picture for shadows, `bake_preview.c` draws the set to pictures. Anything slow to work out belongs there, not
+  on the console, whose CPU is some thirty times slower. The sun (`WORLD_SUN_*`) is baked in, so it stands still.
+- **`scene.bin`** is what the baker writes (`src/pack.h` is its layout): textures as DXT, meshes, things, the sun's
+  picture, the set's ground heights. It is too large to build into the `.xex` (some 33 MB; a `.xex` much over 30 MB
+  isn't known to load), so the build publishes it beside `default.xex` and `mac/deploy.sh` copies it to the console
+  when it changes. The app reads it from `game:/scene.bin`. Change `src/pack.h` and `PACK_MAGIC` changes with it.
+- **Previews before the console.** The build puts `preview_*.jpg`, the baker's own pictures of the set, on the
+  release even when the app's build then fails; `mac/previews.sh` fetches them into `previews/`. Look at them after
+  any change to the set: they show where things stand and how the light falls, not the console's picture.
+- `src/world.c`, `src/world.h`: the land, and which pieces of it a frame draws at which level of detail. Plain C
+  with no xsdk call, so `tests/host_test.c` runs it on GitHub's machine. The land lies sunk under the set, whose own
+  ground is a mesh a little over it.
+- `src/scene.c`: reads the pack, and draws what stands still: each thing in its near or far form by its distance,
+  both across the blend. `src/shaders/object.*`: the look of a thing. `src/ground.c`, `src/shaders/ground.*`: the
+  land, with two photographs laid over it. Both pixel shaders start with the same registers of light
+  (`scene_begin`).
+- `src/tank.c`: how the tank drives and where its parts are. It runs into nothing yet.
+- `src/main.c`: the controls, the text, and the checks: plain views read back at the start (frames 1 to 4 show flat
+  colours for a moment). The first learns which way round the console takes a face's front; the others fail on a
+  hole in the ground.
+
+Still to come, in the order agreed with the user: the tank's gun and buildings that break and fall; smoke and fire;
+grass and rubbish in the wind; sound.
 
 What this app adds to the template's build (`.github/workflows/build.yml`): glslang, built once from
-`xenosworks/glslang-xenon` and cached, for `xsdk_add_shaders`; the step "Test what runs anywhere"; and the step "Bake
-the world". Shaders are GLSL 4.50 through xost, whose limits are in xsdk's `xenos-toolchain/docs/xsc.md`: no helper
-functions with control flow, `sin`/`cos` only within -pi to pi, 64 registers a shader, and GLSL's own keywords
-(`flat`, `sample`, `smooth`, `patch`) can't be names.
+`xenosworks/glslang-xenon` and cached, for `xsdk_add_shaders`; the step "Test what runs anywhere"; the textures and
+models, fetched once and cached by `tools/assets.txt`'s hash; the step "Bake the world", which builds meshoptimizer
+and the baker and runs it; and the previews and `scene.bin` on the release. Shaders are GLSL 4.50 through xost, whose
+limits are in xsdk's `xenos-toolchain/docs/xsc.md`: no helper functions with control flow, one `discard` in one `if`,
+`sin`/`cos` only within -pi to pi, 64 registers a shader, and GLSL's own keywords (`flat`, `sample`, `smooth`,
+`patch`) can't be names.
 
-The user dislikes art that looks made by code ("90s 3D"). The ground's pictures here are placeholders made by
-arithmetic; real, freely licensed photographic textures and models, fetched by the build with their licences
-recorded, are the plan, once the user has agreed the sources.
+The user dislikes art that looks made by code ("90s 3D"). Photographs and scans carry the set; what is still made by
+arithmetic and looks it is the tank, the houses' plain walls, the mountains' shapes and the sky. Say so when showing
+them, and prefer a scanned or photographed source wherever one exists.
