@@ -232,6 +232,8 @@ jobs:
           fi
           mkdir -p out
           cp "$1" out/default.xex
+          # The set, which the app reads from beside itself: too large to build into the .xex (src/scene.h).
+          cp baked/scene.bin out/scene.bin
           # What mac/deploy.sh checks the download against, and says it is deploying.
           {
             echo "commit=$GITHUB_SHA"
@@ -241,6 +243,8 @@ jobs:
             echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "size=$(stat -c %s out/default.xex)"
             echo "sha256=$(sha256sum out/default.xex | cut -d' ' -f1)"
+            echo "scene_size=$(stat -c %s out/scene.bin)"
+            echo "scene_sha256=$(sha256sum out/scene.bin | cut -d' ' -f1)"
           } > out/build.txt
           cat out/build.txt
           # libxsdk.a carries code from libxenon and Xenia, whose licence asks that a binary ship their notices: xsdk's
@@ -268,7 +272,8 @@ jobs:
             echo "- xsdk: [\`$(printf '%s' "$XSDK_SHA" | cut -c1-7)\`](https://github.com/xenosworks/xsdk/tree/$XSDK_SHA)"
             echo
             echo "\`default.xex\` goes in \`Hdd1:\\Apps\\<name>\\\` on the console; \`mac/deploy.sh\` puts it there."
-            echo "\`NOTICES.txt\` holds the licences of the code xsdk links into it."
+            echo "\`scene.bin\` goes beside it: the set the app reads. \`NOTICES.txt\` holds the licences of the code xsdk links"
+            echo "into it and the credits of the textures and models."
           } > out/notes.md
 
       - name: Publish on the release "latest"
@@ -278,10 +283,10 @@ jobs:
             # The release stays, so nobody is told of a new one at every push; its tag moves to this commit.
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null ||
               gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/latest -f sha="$GITHUB_SHA" >/dev/null
-            gh release upload latest out/default.xex out/build.txt out/NOTICES.txt --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload latest out/scene.bin out/default.xex out/build.txt out/NOTICES.txt --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit latest --repo "$GITHUB_REPOSITORY" --title "Latest build" --notes-file out/notes.md --latest
           else
-            gh release create latest out/default.xex out/build.txt out/NOTICES.txt --repo "$GITHUB_REPOSITORY" \
+            gh release create latest out/scene.bin out/default.xex out/build.txt out/NOTICES.txt --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" --title "Latest build" --notes-file out/notes.md --latest
           fi
           {

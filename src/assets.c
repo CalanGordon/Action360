@@ -1,4 +1,4 @@
-// What the build bakes into the .xex: see assets.h. #embed is C23's, which xsdk's GCC 15 takes in C17 too. The files
+// What the build bakes into the .xex: see assets.h. The set itself is too large for that (src/scene.h reads it). #embed is C23's, which xsdk's GCC 15 takes in C17 too. The files
 // are found in the folder CMakeLists.txt names with --embed-dir, where the workflow's "Bake the world" step put them.
 
 #include "assets.h"
@@ -20,7 +20,3 @@ alignas(16) const uint8_t assets_colours[] = {
 };
 const uint32_t assets_colours_bytes = sizeof assets_colours;
 
-alignas(16) const uint8_t assets_detail[] = {
-#embed <detail.bin>
-};
-const uint32_t assets_detail_bytes = sizeof assets_detail;

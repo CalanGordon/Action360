@@ -15,3 +15,6 @@ baked/
 # either is ever fetched to this Mac (mac/previews.sh).
 assets/
 previews/
+
+# The SHA-256 of the scene.bin mac/deploy.sh last copied to the console, so it is copied again only when it changes.
+mac/.deployed-scene

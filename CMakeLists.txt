@@ -7,9 +7,10 @@
 cmake_minimum_required(VERSION 3.25)
 project(app C)
 
-# The workflow's "Bake the world" step fills this with tools/bake.c: the island's heights and the ground's pictures.
+# The workflow's "Bake the world" step fills this with tools/bake.c: the land's heights and the map's pictures. The
+# set, scene.bin, is made there too, and goes beside the .xex on the console (src/scene.h).
 set(ACTION_BAKED "${CMAKE_CURRENT_SOURCE_DIR}/baked" CACHE PATH "The folder tools/bake.c wrote the world into")
-set(ACTION_BAKED_FILES heights.bin normals.bin colours.bin detail.bin)
+set(ACTION_BAKED_FILES heights.bin normals.bin colours.bin)
 set(ACTION_BAKED_PATHS "")
 foreach(file ${ACTION_BAKED_FILES})
 	if(NOT EXISTS "${ACTION_BAKED}/${file}")
@@ -22,6 +23,8 @@ add_executable(app
 	src/assets.c
 	src/ground.c
 	src/main.c
+	src/scene.c
+	src/tank.c
 	src/world.c
 )
 set_target_properties(app PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
@@ -37,9 +40,11 @@ set_source_files_properties(src/assets.c PROPERTIES
 xsdk_add_shaders(app
 	src/shaders/ground.frag
 	src/shaders/ground.vert
+	src/shaders/object.frag
+	src/shaders/object.vert
 	src/shaders/sky.frag
 	src/shaders/sky.vert
 )
 
 # A title ID and a name of its own, so the dashboard shows it as Action and its saves, when it has any, are its own.
-xsdk_add_xex(app TITLE_ID 0x41435431 NAME "Action" VERSION 0.1.0.0)
+xsdk_add_xex(app TITLE_ID 0x41435431 NAME "Action" VERSION 0.2.0.0)

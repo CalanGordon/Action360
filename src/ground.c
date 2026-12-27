@@ -1,4 +1,4 @@
-// The ground and the sky on the GPU: see ground.h. The calls are in xsdk's docs/GUIDE.md and samples/cube.
+// The land and the sky on the GPU: see ground.h. The calls are in xsdk's docs/GUIDE.md and samples/cube.
 
 #include "ground.h"
 
@@ -25,52 +25,30 @@ enum {
 	// Where in ground.vert's constants a piece's own start: after the matrix and the eye.
 	PIECE_REGISTER = 5,
 	PIECE_REGISTERS = 3,
-	SEA_PIECES = 4,
+	// ground.frag's own constants, after the light.
+	OWN_REGISTERS = 4,
 };
 
 _Static_assert(GROUND_VERT_PUSH_REGISTERS == PIECE_REGISTER + PIECE_REGISTERS, "ground.vert takes a mat4 and four vec4");
-_Static_assert(GROUND_FRAG_PUSH_REGISTERS == 10, "ground.frag takes ten vec4");
+_Static_assert(GROUND_FRAG_PUSH_REGISTERS == GROUND_LIGHT_REGISTERS + OWN_REGISTERS, "ground.frag takes the light and four vec4");
 _Static_assert(SKY_VERT_PUSH_REGISTERS == 3, "sky.vert takes three vec4");
 _Static_assert(SKY_FRAG_PUSH_REGISTERS == 4, "sky.frag takes four vec4");
 
-// The look, all of it to be tuned on the console. Colours as red, green, blue.
-static const float SUNLIGHT[3] = { 1.45f, 1.25f, 0.98f };
-static const float SKYLIGHT[3] = { 0.36f, 0.43f, 0.54f };
-static const float HORIZON[3] = { 0.76f, 0.80f, 0.84f };
-static const float ZENITH[3] = { 0.22f, 0.40f, 0.70f };
-static const float MIRROR[3] = { 0.50f, 0.62f, 0.78f };
-// How much of the sun's light its glow in the sky and the haze is.
-static const float GLOW = 0.18f;
-// How many times a metre the detail repeats as the fine, the middle and the wide grain: no one a multiple of
-// another, so their repeats never line up.
-static const float FINE_REPEATS = 1.0f / 3.1f;
-static const float MIDDLE_REPEATS = 1.0f / 23.7f;
-static const float WIDE_REPEATS = 1.0f / 171.0f;
-static const float FINE_BUMP = 1.1f;
-static const float MIDDLE_BUMP = 0.7f;
-static const float FINE_GRAIN = 0.9f;
-static const float MIDDLE_GRAIN = 0.5f;
-static const float WIDE_GRAIN = 0.4f;
-// The air: how much of a metre of it is haze, and where it closes over the ground, short of GROUND_FAR.
-static const float HAZE_PER_METRE = 1.0f / 2600.0f;
-static const float HAZE_CLOSES_FROM = 3500.0f;
-static const float HAZE_CLOSED_BY = 5500.0f;
-// The sea past the map: how far it goes, and how far it laps under the map's edge, where both are the same flat
-// sea in the same colour.
-static const float SEA_REACH = 8000.0f;
-static const float SEA_LAP = 16.0f;
-// A slide that never starts, for the sea past the map (ground.vert).
-static const float NEVER = 1e9f;
+// The sky overhead, as light; at the horizon it is the haze's (src/scene.c).
+static const float ZENITH[3] = { 0.26f, 0.51f, 1.09f };
+// How many times larger a ground picture's second laying is than its first (ground.frag): no whole number, so the
+// two never line up.
+static const float WIDE = 9.3f;
 
-// Each level's colour in the view that shows them, the finest first, and the sea's past the map.
+// Each level's colour in the view that shows them, the finest first.
 static const float LEVEL_TINTS[WORLD_LEVELS][3] = {
 	{ 0.20f, 0.90f, 0.30f }, { 1.00f, 0.85f, 0.20f }, { 1.00f, 0.50f, 0.15f }, { 0.95f, 0.25f, 0.25f },
 	{ 0.70f, 0.30f, 0.90f }, { 0.30f, 0.50f, 1.00f }, { 0.55f, 0.55f, 0.55f },
 };
-static const float SEA_TINT[3] = { 0.35f, 0.35f, 0.42f };
 static const float PLAIN_TINT[3] = { 1.0f, 0.0f, 1.0f };
 const uint32_t ground_plain_argb = 0xFFFF00FF;
-const uint32_t ground_horizon_argb = 0xFFC2CCD6;
+// The haze as the screen shows it, which the far ground ends in.
+const uint32_t ground_horizon_argb = 0xFFBCC2C9;
 
 // ground.vert's and sky.vert's one input, at location 0.
 static const XsdkVertexElement layout[] = {
@@ -252,11 +230,9 @@ bool ground_create(Ground *ground, const World *world)
 	if (!make_shaders(ground) || !make_pieces(ground, world) || !make_indices(ground) || !make_sky(ground))
 		return false;
 	if (!make_picture(&ground->normals, assets_normals, assets_normals_bytes, WORLD_MAP_TEXELS, "map's normals") ||
-		!make_picture(&ground->colours, assets_colours, assets_colours_bytes, WORLD_MAP_TEXELS, "map's colours") ||
-		!make_picture(&ground->detail, assets_detail, assets_detail_bytes, WORLD_DETAIL_TEXELS, "detail"))
+		!make_picture(&ground->colours, assets_colours, assets_colours_bytes, WORLD_MAP_TEXELS, "map's colours"))
 		return false;
-	// The map's pictures stop at its edge, which is deep sea all round, so the sea past it carries on from there.
-	// The detail repeats.
+	// The map's pictures stop at its edge. The ground's photographs repeat.
 	XsdkSampler sampler = {
 		.mag_filter = XSDK_FILTER_LINEAR,
 		.min_filter = XSDK_FILTER_LINEAR,
@@ -268,7 +244,7 @@ bool ground_create(Ground *ground, const World *world)
 	xsdk_texture_sampler_state(&ground->map_sampler, &sampler);
 	sampler.address_u = XSDK_ADDRESS_WRAP;
 	sampler.address_v = XSDK_ADDRESS_WRAP;
-	xsdk_texture_sampler_state(&ground->detail_sampler, &sampler);
+	xsdk_texture_sampler_state(&ground->picture_sampler, &sampler);
 	const XsdkDepthStencil depth = {
 		.depth_test = true,
 		.depth_write = true,
@@ -280,7 +256,6 @@ bool ground_create(Ground *ground, const World *world)
 
 void ground_free(Ground *ground)
 {
-	xsdk_texture_free(&ground->detail);
 	xsdk_texture_free(&ground->colours);
 	xsdk_texture_free(&ground->normals);
 	if (ground->sky)
@@ -317,7 +292,7 @@ void ground_view(GroundView *view, Vec3 eye, float yaw, float pitch, float aspec
 	};
 }
 
-void ground_draw_sky(const Ground *ground, const GroundView *view)
+void ground_draw_sky(const Ground *ground, const GroundView *view, const GroundLook *look)
 {
 	xsdk_gpu_set_shaders(&ground->sky_vertex, &ground->sky_pixel);
 	xsdk_built_shader_set_literals(&sky_vert);
@@ -328,11 +303,13 @@ void ground_draw_sky(const Ground *ground, const GroundView *view)
 		view->forward.x, view->forward.y, view->forward.z, 0.0f,
 	};
 	xsdk_gpu_set_vertex_constants(SKY_VERT_PUSH, rays, SKY_VERT_PUSH_REGISTERS);
+	// The light's registers, as object.frag lists them: 1 the sun, 4 the haze, 5 the sun's glow.
+	const float *const light = look->light;
 	const float sky[SKY_FRAG_PUSH_REGISTERS * 4] = {
-		WORLD_SUN_X, WORLD_SUN_Y, WORLD_SUN_Z, 0.0f,
-		HORIZON[0], HORIZON[1], HORIZON[2], 0.0f,
+		light[4], light[5], light[6], 0.0f,
+		light[16], light[17], light[18], 0.0f,
 		ZENITH[0], ZENITH[1], ZENITH[2], 0.0f,
-		SUNLIGHT[0] * GLOW, SUNLIGHT[1] * GLOW, SUNLIGHT[2] * GLOW, 0.0f,
+		light[20], light[21], light[22], 0.0f,
 	};
 	xsdk_gpu_set_pixel_constants(SKY_FRAG_PUSH, sky, SKY_FRAG_PUSH_REGISTERS);
 	xsdk_gpu_set_vertices(0, xsdk_gpu_address(ground->sky), SKY_BYTES);
@@ -347,7 +324,7 @@ static void draw_piece(const Ground *ground, uint32_t piece, uint32_t part, cons
 		part_indices(part), false);
 }
 
-uint32_t ground_draw(const Ground *ground, const GroundView *view, const WorldRanges *ranges,
+uint32_t ground_draw(const Ground *ground, const GroundView *view, const GroundLook *look, const WorldRanges *ranges,
 	const WorldPatch *patches, uint32_t count)
 {
 	// A resolve leaves no depth test, shaders or texture slot 0 behind, so each frame sets them again.
@@ -362,23 +339,21 @@ uint32_t ground_draw(const Ground *ground, const GroundView *view, const WorldRa
 	frame[18] = view->eye.z;
 	frame[19] = 0.0f;
 	xsdk_gpu_set_vertex_constants(GROUND_VERT_PUSH, frame, PIECE_REGISTER);
-	const float blend = view->blend > 0.5f ? view->blend : 0.5f;
-	const float pixel[GROUND_FRAG_PUSH_REGISTERS * 4] = {
-		view->eye.x, view->eye.y, view->eye.z, 1.0f / (float)WORLD_CELLS,
-		WORLD_SUN_X, WORLD_SUN_Y, WORLD_SUN_Z, view->plain ? 1.0f : 0.0f,
-		view->near_radius - blend, 1.0f / blend, view->rings ? 1.0f : 0.0f, FINE_BUMP,
-		FINE_REPEATS, MIDDLE_REPEATS, WIDE_REPEATS, MIDDLE_BUMP,
-		SUNLIGHT[0], SUNLIGHT[1], SUNLIGHT[2], FINE_GRAIN,
-		SKYLIGHT[0], SKYLIGHT[1], SKYLIGHT[2], MIDDLE_GRAIN,
-		HORIZON[0], HORIZON[1], HORIZON[2], WIDE_GRAIN,
-		MIRROR[0], MIRROR[1], MIRROR[2], HAZE_PER_METRE,
-		SUNLIGHT[0] * GLOW, SUNLIGHT[1] * GLOW, SUNLIGHT[2] * GLOW, 0.0f,
-		HAZE_CLOSES_FROM, 1.0f / (HAZE_CLOSED_BY - HAZE_CLOSES_FROM), 0.0f, 0.0f,
+	xsdk_gpu_set_pixel_constants(GROUND_FRAG_PUSH, look->light, GROUND_LIGHT_REGISTERS);
+	const float own[OWN_REGISTERS * 4] = {
+		1.0f / (float)WORLD_CELLS, view->rings ? 1.0f : 0.0f, look->sand_relief, 0.0f,
+		1.0f / look->sand_metres, 1.0f / (look->sand_metres * WIDE), 1.0f / look->stony_metres,
+		1.0f / (look->stony_metres * WIDE),
+		1.0f / look->sand_mean[0], 1.0f / look->sand_mean[1], 1.0f / look->sand_mean[2], 0.0f,
+		1.0f / look->stony_mean[0], 1.0f / look->stony_mean[1], 1.0f / look->stony_mean[2], 0.0f,
 	};
-	xsdk_gpu_set_pixel_constants(GROUND_FRAG_PUSH, pixel, GROUND_FRAG_PUSH_REGISTERS);
+	xsdk_gpu_set_pixel_constants(GROUND_FRAG_PUSH + GROUND_LIGHT_REGISTERS, own, OWN_REGISTERS);
 	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_0, &ground->normals, &ground->map_sampler);
 	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_1, &ground->colours, &ground->map_sampler);
-	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_2, &ground->detail, &ground->detail_sampler);
+	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_2, look->sand, &ground->picture_sampler);
+	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_3, look->sand_lean, &ground->picture_sampler);
+	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_4, look->stony, &ground->picture_sampler);
+	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_5, look->sun, look->sun_sampler);
 
 	uint32_t triangles = 0;
 	for (uint32_t n = 0; n < count; n++) {
@@ -394,26 +369,6 @@ uint32_t ground_draw(const Ground *ground, const GroundView *view, const WorldRa
 			ground->first_piece[patch->level] + (uint32_t)patch->z * world_pieces(patch->level) + patch->x;
 		draw_piece(ground, piece, patch->part, constants);
 		triangles += part_indices(patch->part) / 3;
-	}
-
-	// The sea past the map, as four flat pieces about it: x from, z from, x to, z to.
-	const float map = (float)WORLD_CELLS;
-	const float sea[SEA_PIECES][4] = {
-		{ -SEA_REACH, -SEA_REACH, SEA_LAP, map + SEA_REACH },
-		{ map - SEA_LAP, -SEA_REACH, map + SEA_REACH, map + SEA_REACH },
-		{ 0.0f, -SEA_REACH, map, SEA_LAP },
-		{ 0.0f, map - SEA_LAP, map, map + SEA_REACH },
-	};
-	const float *const sea_tint = view->plain ? PLAIN_TINT : SEA_TINT;
-	for (uint32_t n = 0; n < SEA_PIECES; n++) {
-		const float constants[PIECE_REGISTERS * 4] = {
-			sea[n][0], sea[n][1], (sea[n][2] - sea[n][0]) / (float)WORLD_PIECE_CELLS,
-			(sea[n][3] - sea[n][1]) / (float)WORLD_PIECE_CELLS,
-			NEVER, 0.0f, 0.0f, 0.0f,
-			sea_tint[0], sea_tint[1], sea_tint[2], 0.0f,
-		};
-		draw_piece(ground, GROUND_FLAT_PIECE, WORLD_PART_WHOLE, constants);
-		triangles += WHOLE_INDICES / 3;
 	}
 	return triangles;
 }

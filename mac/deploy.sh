@@ -3,6 +3,8 @@
 #
 # Fetches default.xex from this repository's "latest" release, which .github/workflows/build.yml publishes, and copies
 # it to the console over FTP: Hdd1:\Apps\<repository name>\default.xex. The repository's name comes from the git
+#
+# With it goes scene.bin, the set the app reads from beside itself, whenever the console's copy isn't this build's.
 # remote, so this works unchanged in a copy of the template.
 #
 # The console's address is the argument, else XBOX_IP in the environment, else XBOX_IP in mac/.env, which git ignores.
@@ -13,7 +15,7 @@ set -eu
 
 case "${1:-}" in
 -h | --help)
-	sed -n '2,10s/^# \{0,1\}//p' "$0"
+	sed -n '2,12s/^# \{0,1\}//p' "$0"
 	exit 0
 	;;
 esac
@@ -60,6 +62,36 @@ fi
 head=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)
 [ "$commit" = "$head" ] || warn "the latest build is of commit $short, which isn't your HEAD"
 say "Got $XBOX_XEX: commit $short, $bytes bytes, built $(sed -n 's/^built=//p' "$TMP/build.txt")"
+
+# The set, scene.bin, which the app reads from beside itself (src/scene.h). It is some tens of megabytes and changes
+# only when the baker or the assets do, so it is copied only when the console's copy isn't this build's: when its
+# size there differs, or the last one this Mac copied was another. It goes before the .xex, so a new .xex never
+# finds an old set.
+scene_want=$(sed -n 's/^scene_sha256=//p' "$TMP/build.txt")
+scene_bytes=$(sed -n 's/^scene_size=//p' "$TMP/build.txt")
+if [ -n "$scene_want" ]; then
+	scene_dest="ftp://$XBOX_IP/$XBOX_APPS_DIR/$REPO/scene.bin"
+	stamp="$MAC_DIR/.deployed-scene"
+	remote=$(ftp_curl --max-time 30 -I "$scene_dest" 2>/dev/null | sed -n 's/^[Cc]ontent-[Ll]ength: *//p' | tr -d '\r')
+	if [ -n "$remote" ] && [ "$remote" = "$scene_bytes" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$scene_want" ]; then
+		say "scene.bin on the console is this build's already ($scene_bytes bytes)"
+	else
+		scene_url=$(asset_url scene.bin) || die "the release 'latest' holds no scene.bin: https://github.com/$SLUG/releases/tag/latest"
+		gh_download "$scene_url" "$TMP/scene.bin" || die "couldn't download scene.bin"
+		scene_have=$(openssl dgst -sha256 -r "$TMP/scene.bin" | cut -d' ' -f1)
+		[ "$scene_have" = "$scene_want" ] ||
+			die "the downloaded scene.bin isn't the one build.txt describes (a build may be publishing right now: try again in a minute)"
+		say "Copying scene.bin, $scene_bytes bytes, to $XBOX_IP, $XBOX_APPS_DIR/$REPO/scene.bin"
+		rm -f "$stamp"
+		ftp_curl --ftp-create-dirs -T "$TMP/scene.bin" "$scene_dest" 2>"$TMP/ftp.err" ||
+			die "the upload of scene.bin failed: $(cat "$TMP/ftp.err"). If the app is running on the console, leave it first."
+		remote=$(ftp_curl --max-time 30 -I "$scene_dest" 2>/dev/null | sed -n 's/^[Cc]ontent-[Ll]ength: *//p' | tr -d '\r')
+		if [ -n "$remote" ] && [ "$remote" != "$scene_bytes" ]; then
+			die "the console holds $remote bytes of scene.bin, not $scene_bytes: run mac/deploy.sh again"
+		fi
+		printf '%s\n' "$scene_want" >"$stamp"
+	fi
+fi
 
 dest="ftp://$XBOX_IP/$XBOX_APPS_DIR/$REPO/$XBOX_XEX"
 say "Copying it to $XBOX_IP, $XBOX_APPS_DIR/$REPO/$XBOX_XEX (password from $FTP_PASS_FROM)"

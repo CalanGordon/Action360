@@ -192,7 +192,7 @@ static void write_pack(const char *folder, PackHeader *header, const uint16_t *s
 	for (uint32_t i = 0; i < piece_count; i++) {
 		const Piece *const piece = &pieces[i];
 		vertex_total += piece->whole ? piece->part->vertex_count : piece->count;
-		index_total += piece->count + (piece->whole && !piece->part->far_same ? piece->part->far_count : 0);
+		index_total += piece->count + (piece->whole && !piece->part->far_same ? piece->part->far_count : 0) + 2;
 	}
 
 	pack_grow(sizeof *header, 4);
@@ -216,6 +216,8 @@ static void write_pack(const char *folder, PackHeader *header, const uint16_t *s
 		Piece *const piece = &pieces[i];
 		const Part *const part = piece->part;
 		piece->record.first_vertex = vertex_at;
+		// A draw's indices start on a whole word.
+		index_at += index_at & 1;
 		piece->record.first_index = index_at;
 		piece->record.index_count = piece->count;
 		if (piece->whole) {
@@ -230,6 +232,7 @@ static void write_pack(const char *folder, PackHeader *header, const uint16_t *s
 				piece->record.far_first_index = piece->record.first_index;
 				piece->record.far_index_count = piece->record.index_count;
 			} else {
+				index_at += index_at & 1;
 				piece->record.far_first_index = index_at;
 				piece->record.far_index_count = part->far_count;
 				for (uint32_t k = 0; k < part->far_count; k++)

@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 enum {
-	PACK_MAGIC = 0x41435404,
+	PACK_MAGIC = 0x41435405,
 	// A vertex: its place (three floats), its marks (four bytes: how much sky it sees, how it sways in wind, soot, and
 	// one spare), its normal and its tangent (four signed bytes each, the tangent's fourth the bitangent's sign), and
 	// its place on its picture (two floats). src/shaders/object.vert reads them in this order.
@@ -44,6 +44,8 @@ enum {
 	PACK_LOOSE = 2,
 	// Sways in the wind by its vertices' marks.
 	PACK_SWAYS = 4,
+	// A piece of the set's own ground.
+	PACK_GROUND = 8,
 };
 
 typedef struct {
@@ -127,6 +129,8 @@ typedef struct {
 	float track_half_gauge;
 	float track_width;
 	float wheel_radius;
+	// How many metres of track one height of its picture covers, for the picture to run with the track.
+	float track_pitch;
 	// Each side's wheels: how far along the hull, and how high its axle is over the ground. The first and the last
 	// are the idler and the sprocket.
 	float wheel_along[10];

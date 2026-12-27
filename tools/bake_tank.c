@@ -152,6 +152,9 @@ static uint32_t band_round(const float (*circles)[3], uint32_t circle_count, Poi
 	return n - 1;
 }
 
+// What track_build found, for the pack.
+static float track_pitch;
+
 static void track_build(Mesh *mesh, uint32_t material, const float (*circles)[3], uint32_t circle_count)
 {
 	enum { MOST = 256 };
@@ -167,6 +170,7 @@ static void track_build(Mesh *mesh, uint32_t material, const float (*circles)[3]
 		whole += sqrtf((after.x - at.x) * (after.x - at.x) + (after.y - at.y) * (after.y - at.y));
 	}
 	const float pitch = whole / floorf(whole / 2.4f + 0.5f);
+	track_pitch = pitch;
 	const float half = TRACK_WIDTH * 0.5f;
 	float along = 0.0f;
 	uint32_t first = 0;
@@ -379,6 +383,7 @@ void tank_build(const char *assets, PackHeader *header)
 	tank->track_half_gauge = GAUGE;
 	tank->track_width = TRACK_WIDTH;
 	tank->wheel_radius = WHEEL_RADIUS;
+	tank->track_pitch = track_pitch;
 	tank->half_length = 3.45f;
 	tank->half_width = 1.74f;
 	tank->height = 2.45f;

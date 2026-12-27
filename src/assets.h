@@ -1,4 +1,4 @@
-// What the build bakes into the .xex (tools/bake.c, src/assets.c): the island's heights and the ground's pictures.
+// What the build bakes into the .xex (tools/bake.c, src/assets.c): the land's heights and the pictures of the whole map.
 #ifndef ASSETS_H
 #define ASSETS_H
 
@@ -13,7 +13,5 @@ extern const uint8_t assets_normals[];
 extern const uint32_t assets_normals_bytes;
 extern const uint8_t assets_colours[];
 extern const uint32_t assets_colours_bytes;
-extern const uint8_t assets_detail[];
-extern const uint32_t assets_detail_bytes;
 
 #endif

@@ -381,7 +381,7 @@ static void ground_build(void)
 			mesh_finish(mesh, 0, 0);
 			triangles += mesh_triangles(mesh);
 			if (mesh_triangles(mesh))
-				object_place(mesh, vec3(0.0f, 0.0f, 0.0f), 0.0f, 1.0f, 0, NULL, 0.0f);
+				object_place(mesh, vec3(0.0f, 0.0f, 0.0f), 0.0f, 1.0f, PACK_GROUND, NULL, 0.0f);
 		}
 	printf("bake: the set's ground is %u triangles in %u kinds\n", (unsigned)triangles, (unsigned)group_count);
 	for (uint32_t g = 0; g < group_count; g++) {
