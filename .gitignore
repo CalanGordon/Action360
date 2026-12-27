@@ -10,3 +10,8 @@ out/
 
 # The world as tools/bake.c makes it during the build; here in case it is ever baked locally.
 baked/
+
+# The textures and models the build fetches (tools/assets.txt), and the pictures it draws of the set; here in case
+# either is ever fetched to this Mac (mac/previews.sh).
+assets/
+previews/

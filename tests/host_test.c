@@ -39,20 +39,37 @@ static Mat4 view_clip(Vec3 eye, float yaw, float pitch)
 
 static void check_land(const float *land, const World *world)
 {
-	bool edge_deep = true;
+	// The mountains ring the map and stand highest at its edge, so the edge is the skyline.
+	bool edge_high = true;
 	for (uint32_t i = 0; i < WORLD_SAMPLES; i++) {
 		const size_t last = (size_t)WORLD_CELLS * WORLD_SAMPLES;
-		edge_deep = edge_deep && land[i] < -8.0f && land[last + i] < -8.0f &&
-			land[(size_t)i * WORLD_SAMPLES] < -8.0f && land[(size_t)i * WORLD_SAMPLES + WORLD_CELLS] < -8.0f;
+		const float least = WORLD_SET_GROUND + 20.0f;
+		edge_high = edge_high && land[i] > least && land[last + i] > least && land[(size_t)i * WORLD_SAMPLES] > least &&
+			land[(size_t)i * WORLD_SAMPLES + WORLD_CELLS] > least;
 	}
-	check("the map's edge is deep sea all round, so the sea drawn past it carries on in one colour", edge_deep);
+	check("the map's edge stands over the valley all round, so nothing is seen past it", edge_high);
 	float highest = 0.0f;
-	for (size_t i = 0; i < (size_t)WORLD_SAMPLES * WORLD_SAMPLES; i++)
+	float lowest = 1e9f;
+	for (size_t i = 0; i < (size_t)WORLD_SAMPLES * WORLD_SAMPLES; i++) {
 		highest = world->heights[i] > highest ? world->heights[i] : highest;
-	(void)printf("the island's highest ground is %.2f m; a player starts at %.1f, %.1f, %.1f\n", (double)highest,
-		(double)world->spawn.x, (double)world->spawn.y, (double)world->spawn.z);
-	check("the island stands between 40 m and 200 m at its highest", highest > 40.0f && highest < 200.0f);
-	check("a player starts on dry land", world->spawn.y > 4.0f);
+		lowest = world->heights[i] < lowest ? world->heights[i] : lowest;
+	}
+	(void)printf("the land runs from %.2f m to %.2f m; a player starts at %.1f, %.1f, %.1f\n", (double)lowest,
+		(double)highest, (double)world->spawn.x, (double)world->spawn.y, (double)world->spawn.z);
+	check("the mountains stand between 100 m and 250 m at their highest, within what the baked heights hold",
+		highest > 100.0f && highest < 250.0f);
+	check("no ground lies under 30 m, so the baked heights lose none of it", lowest > 30.0f);
+	// The set's ground lies sunk under the set and level just outside it.
+	const float in = world_height(world, WORLD_SET_X + 10.0f, WORLD_SET_Z + 10.0f);
+	const float out = world_height(world, WORLD_SET_X, WORLD_SET_Z + WORLD_SET_HALF_Z + 6.0f);
+	check("the land lies sunk under the set and level beside it",
+		fabsf(in - (WORLD_SET_GROUND - WORLD_SET_SINK)) < 0.01f && fabsf(out - WORLD_SET_GROUND) < 0.01f);
+	bool never_over = true;
+	for (float x = WORLD_SET_X - 110.0f; x <= WORLD_SET_X + 110.0f; x += 0.5f)
+		for (float z = WORLD_SET_Z - 110.0f; z <= WORLD_SET_Z + 110.0f; z += 0.5f)
+			if (world_set_sunk(x, z) && world_height(world, x, z) > WORLD_SET_GROUND + 0.01f)
+				never_over = false;
+	check("the land never stands over the set's own ground", never_over);
 	bool boxes = true;
 	for (uint32_t level = 0; level + 1 < WORLD_LEVELS; level++)
 		boxes = boxes && world->across[level] < world->across[level + 1];
@@ -62,44 +79,33 @@ static void check_land(const float *land, const World *world)
 static void check_pictures(const float *land)
 {
 	const size_t map_texels = (size_t)WORLD_MAP_TEXELS * WORLD_MAP_TEXELS;
-	const size_t detail_texels = (size_t)WORLD_DETAIL_TEXELS * WORLD_DETAIL_TEXELS;
 	uint32_t *const normals = malloc(map_texels * sizeof(uint32_t));
 	uint32_t *const colours = malloc(map_texels * sizeof(uint32_t));
-	uint32_t *const detail = malloc(detail_texels * sizeof(uint32_t));
-	const bool painted = normals && colours && detail && world_paint(land, normals, colours) && world_paint_detail(detail);
+	const bool painted = normals && colours && world_paint(land, normals, colours);
 	check("the pictures are painted", painted);
 	if (painted) {
-		size_t sea = 0;
+		size_t stony = 0;
 		size_t lit = 0;
 		size_t shaded = 0;
 		for (size_t i = 0; i < map_texels; i++) {
-			sea += (normals[i] >> 24) == 255;
+			stony += (normals[i] >> 24) > 128;
 			lit += (colours[i] >> 24) > 200;
 			shaded += (colours[i] >> 24) < 50;
 		}
-		(void)printf("of the map %.0f%% is sea, %.0f%% sees the sun and %.1f%% is in a hill's shadow\n",
-			100.0 * (double)sea / (double)map_texels, 100.0 * (double)lit / (double)map_texels,
+		(void)printf("of the map %.0f%% is stony, %.0f%% sees the sun and %.1f%% is in a hill's shadow\n",
+			100.0 * (double)stony / (double)map_texels, 100.0 * (double)lit / (double)map_texels,
 			100.0 * (double)shaded / (double)map_texels);
-		check("the map is between a third and nine tenths sea", sea > map_texels / 3 && sea < map_texels * 9 / 10);
+		check("some of the map is stony and some is sand", stony > map_texels / 50 && stony < map_texels * 9 / 10);
 		check("most of the map sees the sun and some of it is in shadow", lit > map_texels / 2 && shaded > 0);
-		double fine = 0.0;
-		double coarse = 0.0;
-		double lean = 0.0;
-		for (size_t i = 0; i < detail_texels; i++) {
-			fine += detail[i] & 0xFF;
-			coarse += detail[i] >> 24;
-			lean += (detail[i] >> 16 & 0xFF) + (detail[i] >> 8 & 0xFF);
-		}
-		fine /= (double)detail_texels;
-		coarse /= (double)detail_texels;
-		lean /= 2.0 * (double)detail_texels;
-		(void)printf("the detail's grains average %.2f and %.2f, its normal's lean %.2f\n", fine, coarse, lean);
-		check("the detail's grains and normal average the middle, so the detail going leaves the ground as light",
-			fabs(fine - 127.5) < 1.5 && fabs(coarse - 127.5) < 1.5 && fabs(lean - 127.5) < 1.5);
+		// By the set the sand is the picture's own colour, as the set's own ground is.
+		const size_t by_set = (size_t)((WORLD_SET_Z + WORLD_SET_HALF_Z + 4.0f) * (float)WORLD_MAP_TEXELS / (float)WORLD_CELLS) *
+			WORLD_MAP_TEXELS + (size_t)(WORLD_SET_X * (float)WORLD_MAP_TEXELS / (float)WORLD_CELLS);
+		const uint32_t tint = colours[by_set];
+		check("by the set the sand keeps its own colour",
+			(tint >> 16 & 0xFF) >= 127 && (tint >> 16 & 0xFF) <= 129 && (tint & 0xFF) >= 127 && (tint & 0xFF) <= 129);
 	}
-	free(detail);
-	free(colours);
 	free(normals);
+	free(colours);
 }
 
 static void check_radii(const World *world)

@@ -83,21 +83,38 @@ static float smooth(float from, float to, float x)
 	return t * t * (3.0f - 2.0f * t);
 }
 
-// The island
+// The valley
 
-// The land's height at a corner, metres over the sea; negative is sea bed. An island of hills with one ridge, its
-// coast wandering, the sea all round it out to the map's edge.
+bool world_set_sunk(float x, float z)
+{
+	const float u = fabsf(x - WORLD_SET_X);
+	const float v = fabsf(z - WORLD_SET_Z);
+	return (u <= WORLD_SET_HALF_X && v <= WORLD_SET_HALF_Z) ||
+		(u <= WORLD_SET_HALF_X + WORLD_SET_STUB && v <= WORLD_SET_STUB_HALF);
+}
+
+// The land's height at a corner, metres. A desert valley: level where the set stands, with the set's own ground a
+// little under it for the set's streets and yards to cover; rolling gently round about; and mountains that ring
+// the map and stand highest at its edge, so the edge is the skyline and nothing is seen past it.
 static float land_height(float x, float z)
 {
+	if (world_set_sunk(x, z))
+		return WORLD_SET_GROUND - WORLD_SET_SINK;
 	const float half = (float)WORLD_CELLS / 2.0f;
-	const float u = (x - half) / half;
-	const float v = (z - half) / half;
-	const float coast = sqrtf(u * u + v * v) + 0.22f * fbm(x / 190.0f, z / 190.0f, 3, 11, 0);
-	const float inland = 1.0f - smooth(0.52f, 0.80f, coast);
-	const float hills = 0.5f + 0.5f * fbm(x / 260.0f, z / 260.0f, 5, 23, 0);
-	const float crest = 1.0f - fabsf(fbm(x / 330.0f, z / 330.0f, 4, 37, 0));
-	const float rough = fbm(x / 21.0f, z / 21.0f, 3, 51, 0);
-	return -12.0f + inland * (15.0f + 24.0f * hills + 42.0f * crest * crest * crest * inland + 1.2f * rough);
+	const float u = x - WORLD_SET_X;
+	const float v = z - WORLD_SET_Z;
+	const float past_x = fabsf(u) - (WORLD_SET_HALF_X + WORLD_SET_STUB);
+	const float past_z = fabsf(v) - WORLD_SET_HALF_Z;
+	const float out_x = past_x > 0.0f ? past_x : 0.0f;
+	const float out_z = past_z > 0.0f ? past_z : 0.0f;
+	const float wild = smooth(18.0f, 120.0f, sqrtf(out_x * out_x + out_z * out_z));
+	const float roll = 2.4f * fbm(x / 95.0f, z / 95.0f, 4, 11, 0) + 0.45f * fbm(x / 19.0f, z / 19.0f, 3, 51, 0);
+	const float away = sqrtf((x - half) * (x - half) + (z - half) * (z - half)) / half;
+	const float rise = smooth(0.50f, 1.02f, away + 0.10f * fbm(x / 170.0f, z / 170.0f, 3, 23, 0));
+	const float crest = 1.0f - fabsf(fbm(x / 150.0f, z / 150.0f, 4, 37, 0));
+	const float foothills = smooth(0.30f, 0.72f, away) * 7.0f * (0.5f + 0.5f * fbm(x / 60.0f, z / 60.0f, 4, 77, 0));
+	const float mountains = rise * rise * (55.0f + 115.0f * crest * crest);
+	return WORLD_SET_GROUND + wild * (roll + foothills + mountains);
 }
 
 static float sample(const float *heights, uint32_t x, uint32_t z)
@@ -162,11 +179,6 @@ static uint32_t pack(float red, float green, float blue, float alpha)
 	return a << 24 | r << 16 | g << 8 | b;
 }
 
-static Vec3 blend(Vec3 a, Vec3 b, float t)
-{
-	return vec3_add(a, vec3_scale(vec3_sub(b, a), t));
-}
-
 // How much of the sun a place sees, 0 to 1: how far the sun stands over the highest ground toward it, soft over a
 // little, as the sun is a disc and a texel is a metre.
 static float sun_seen(const float *heights, float x, float z)
@@ -215,92 +227,41 @@ bool world_paint(const float *land, uint32_t *normals, uint32_t *colours)
 	float *const heights = malloc(samples * sizeof(float));
 	if (!heights)
 		return false;
-	for (size_t i = 0; i < samples; i++)
-		heights[i] = land[i] > 0.0f ? land[i] : 0.0f;
-	const Vec3 grass = vec3(0.25f, 0.34f, 0.15f);
-	const Vec3 dry = vec3(0.45f, 0.42f, 0.23f);
-	const Vec3 rock = vec3(0.43f, 0.41f, 0.38f);
-	const Vec3 dark_rock = vec3(0.29f, 0.28f, 0.27f);
-	const Vec3 sand = vec3(0.68f, 0.62f, 0.47f);
-	const Vec3 shallows = vec3(0.15f, 0.36f, 0.38f);
-	const Vec3 deep = vec3(0.05f, 0.15f, 0.24f);
+	// The set's ground as the set's own streets and yards fill it, so its sunk floor shades nothing round it.
+	for (uint32_t z = 0; z < WORLD_SAMPLES; z++)
+		for (uint32_t x = 0; x < WORLD_SAMPLES; x++) {
+			const size_t i = (size_t)z * WORLD_SAMPLES + x;
+			heights[i] = world_set_sunk((float)x, (float)z) ? WORLD_SET_GROUND : land[i];
+		}
+	const float texel = (float)WORLD_CELLS / (float)WORLD_MAP_TEXELS;
 	for (uint32_t j = 0; j < WORLD_MAP_TEXELS; j++) {
 		for (uint32_t i = 0; i < WORLD_MAP_TEXELS; i++) {
-			const float x = (float)i + 0.5f;
-			const float z = (float)j + 0.5f;
-			const float lean_x = 0.5f * (bilinear(heights, x + 1.0f, z) - bilinear(heights, x - 1.0f, z));
-			const float lean_z = 0.5f * (bilinear(heights, x, z + 1.0f) - bilinear(heights, x, z - 1.0f));
+			const float x = ((float)i + 0.5f) * texel;
+			const float z = ((float)j + 0.5f) * texel;
+			const float lean_x = (bilinear(heights, x + texel, z) - bilinear(heights, x - texel, z)) / (2.0f * texel);
+			const float lean_z = (bilinear(heights, x, z + texel) - bilinear(heights, x, z - texel)) / (2.0f * texel);
 			const Vec3 normal = vec3_normalize(vec3(-lean_x, 1.0f, -lean_z));
-			const float ground = bilinear(land, x, z);
 			const float patchy = fbm(x / 70.0f, z / 70.0f, 3, 71, 0);
-			Vec3 colour;
-			if (ground < 0.0f) {
-				// Past 8 m deep the sea is one colour, which the map's edge is all round, so the sea drawn beyond the
-				// map carries on in it.
-				colour = blend(shallows, deep, saturate(-ground / 8.0f));
-			} else {
-				const float rocky = smooth(0.10f, 0.26f, (1.0f - normal.y) * (1.0f + 0.5f * patchy));
-				const Vec3 green = blend(grass, dry, saturate(0.5f + 0.9f * patchy + ground / 160.0f));
-				const Vec3 stone = blend(rock, dark_rock, saturate(0.5f + fbm(x / 23.0f, z / 23.0f, 2, 83, 0)));
-				colour = blend(green, stone, rocky);
-				colour = blend(sand, colour, smooth(0.5f, 2.4f, ground + 0.6f * patchy));
-			}
-			const size_t texel = (size_t)j * WORLD_MAP_TEXELS + i;
-			normals[texel] = pack(normal.x * 0.5f + 0.5f, normal.z * 0.5f + 0.5f, sky_seen(heights, x, z),
-				ground < 0.0f ? 1.0f : 0.0f);
-			colours[texel] = pack(colour.x, colour.y, colour.z, sun_seen(heights, x, z));
+			// Stony where it is steep, and in patches on the flat.
+			const float steep = smooth(0.05f, 0.20f, (1.0f - normal.y) * (1.0f + 0.5f * patchy));
+			const float patches = 0.55f * smooth(0.15f, 0.55f, fbm(x / 41.0f, z / 41.0f, 3, 83, 0));
+			const float stony = steep > patches ? steep : patches;
+			// The sand's own colour drifts a little over the valley, paler here and redder there; by the set it is
+			// the picture's own, as the set's ground is.
+			const float u = fabsf(x - WORLD_SET_X) - (WORLD_SET_HALF_X + WORLD_SET_STUB);
+			const float v = fabsf(z - WORLD_SET_Z) - WORLD_SET_HALF_Z;
+			const float out_u = u > 0.0f ? u : 0.0f;
+			const float out_v = v > 0.0f ? v : 0.0f;
+			const float wild = smooth(10.0f, 90.0f, sqrtf(out_u * out_u + out_v * out_v));
+			const float pale = 1.0f + wild * 0.14f * fbm(x / 130.0f, z / 130.0f, 3, 91, 0);
+			const float red = wild * 0.07f * patchy;
+			const size_t at = (size_t)j * WORLD_MAP_TEXELS + i;
+			normals[at] = pack(normal.x * 0.5f + 0.5f, normal.z * 0.5f + 0.5f, sky_seen(heights, x, z), stony);
+			colours[at] = pack(0.5f * pale * (1.0f + red), 0.5f * pale, 0.5f * pale * (1.0f - red),
+				sun_seen(heights, x, z));
 		}
 	}
 	free(heights);
-	return true;
-}
-
-bool world_paint_detail(uint32_t *detail)
-{
-	enum {
-		SIDE = WORLD_DETAIL_TEXELS,
-		// Lumps this many across the picture at their coarsest.
-		LUMPS = 8,
-		COARSE_LUMPS = 4,
-	};
-	// How steep a bump of the picture stands in its normal.
-	const float steep = 4.0f;
-	const size_t texels = (size_t)SIDE * SIDE;
-	float *const bumps = malloc(texels * 2 * sizeof(float));
-	if (!bumps)
-		return false;
-	float *const coarse = bumps + texels;
-	double fine_sum = 0.0;
-	double coarse_sum = 0.0;
-	for (uint32_t j = 0; j < SIDE; j++) {
-		for (uint32_t i = 0; i < SIDE; i++) {
-			const float u = (float)i / (float)SIDE;
-			const float v = (float)j / (float)SIDE;
-			const float fine = fbm(u * LUMPS, v * LUMPS, 6, 131, LUMPS);
-			const float wide = fbm(u * COARSE_LUMPS, v * COARSE_LUMPS, 4, 149, COARSE_LUMPS);
-			bumps[(size_t)j * SIDE + i] = fine;
-			coarse[(size_t)j * SIDE + i] = wide;
-			fine_sum += fine;
-			coarse_sum += wide;
-		}
-	}
-	const float fine_mean = (float)(fine_sum / (double)texels);
-	const float coarse_mean = (float)(coarse_sum / (double)texels);
-	for (uint32_t j = 0; j < SIDE; j++) {
-		for (uint32_t i = 0; i < SIDE; i++) {
-			const uint32_t left = (i + SIDE - 1) % SIDE;
-			const uint32_t right = (i + 1) % SIDE;
-			const uint32_t up = (j + SIDE - 1) % SIDE;
-			const uint32_t down = (j + 1) % SIDE;
-			const float lean_x = steep * (bumps[(size_t)j * SIDE + right] - bumps[(size_t)j * SIDE + left]);
-			const float lean_z = steep * (bumps[(size_t)down * SIDE + i] - bumps[(size_t)up * SIDE + i]);
-			const Vec3 normal = vec3_normalize(vec3(-lean_x, 1.0f, -lean_z));
-			const float fine = 0.5f + 0.95f * (bumps[(size_t)j * SIDE + i] - fine_mean);
-			const float wide = 0.5f + 0.95f * (coarse[(size_t)j * SIDE + i] - coarse_mean);
-			detail[(size_t)j * SIDE + i] = pack(normal.x * 0.5f + 0.5f, normal.z * 0.5f + 0.5f, fine, wide);
-		}
-	}
-	free(bumps);
 	return true;
 }
 
@@ -333,22 +294,7 @@ float world_height(const World *world, float x, float z)
 
 static void find_spawn(World *world)
 {
-	const float middle = (float)WORLD_CELLS / 2.0f;
-	world->spawn = vec3(middle, world_height(world, middle, middle), middle);
-	for (uint32_t ring = 0; ring < 40; ring++) {
-		for (uint32_t turn = 0; turn < 16; turn++) {
-			const float angle = (float)turn * (6.2831853f / 16.0f);
-			const float x = middle + (float)ring * 8.0f * cosf(angle);
-			const float z = middle + (float)ring * 8.0f * sinf(angle);
-			const float height = world_height(world, x, z);
-			const float lean_x = fabsf(world_height(world, x + 2.0f, z) - world_height(world, x - 2.0f, z));
-			const float lean_z = fabsf(world_height(world, x, z + 2.0f) - world_height(world, x, z - 2.0f));
-			if (height > 4.0f && height < 30.0f && lean_x < 0.8f && lean_z < 0.8f) {
-				world->spawn = vec3(x, height, z);
-				return;
-			}
-		}
-	}
+	world->spawn = vec3(WORLD_SET_X, WORLD_SET_GROUND, WORLD_SET_Z);
 }
 
 bool world_create(World *world, const uint8_t *packed)

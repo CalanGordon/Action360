@@ -32,13 +32,24 @@ enum {
 	WORLD_FINEST_PIECES = WORLD_CELLS / WORLD_PIECE_CELLS,
 	// A frame's pieces, at the most.
 	WORLD_PATCHES_MAX = 4096,
-	// The pictures of the whole map, a texel a metre, and the picture of fine detail, which repeats.
-	WORLD_MAP_TEXELS = 1024,
-	WORLD_DETAIL_TEXELS = 512,
+	// The pictures of the whole map, a texel two metres.
+	WORLD_MAP_TEXELS = 512,
 	// A patch is a whole piece, or one of its quarters, 1 + (x half) + 2 * (z half).
 	WORLD_PART_WHOLE = 0,
 	WORLD_PARTS = 5,
 };
+
+// The set: the small town the game is tried out on, a rectangle in the middle of the map, level, with a stub of its
+// main street running out of it east and west. The land is level round it at WORLD_SET_GROUND, and under the set
+// and the stubs it lies WORLD_SET_SINK lower, where the set's own streets and yards (tools/bake_set.c) cover it.
+#define WORLD_SET_X 512.0f
+#define WORLD_SET_Z 512.0f
+#define WORLD_SET_HALF_X 80.0f
+#define WORLD_SET_HALF_Z 86.0f
+#define WORLD_SET_STUB 12.0f
+#define WORLD_SET_STUB_HALF 8.0f
+#define WORLD_SET_GROUND 40.0f
+#define WORLD_SET_SINK 1.0f
 
 // The unit vector to the sun, a third of the way up the sky. The build bakes the land's shadows for it, so it
 // stands still for now.
@@ -92,19 +103,17 @@ static inline uint32_t world_pieces(uint32_t level)
 
 // On the build's machine (tools/bake.c, tests/host_test.c)
 
-// The island before the sea covers it, WORLD_SAMPLES squared heights in metres, negative for the sea bed; NULL if
-// memory ran out. The caller frees it.
+// The land, WORLD_SAMPLES squared heights in metres; NULL if memory ran out. The caller frees it.
 float *world_make_land(void);
-// The heights as the app embeds them, WORLD_HEIGHTS_BYTES of them: the land where it stands over the sea, else 0.
+// The heights as the app embeds them, WORLD_HEIGHTS_BYTES of them.
 void world_pack_heights(const float *land, uint8_t *packed);
+// Whether a place is on the set or its street's stubs, where the land lies sunk under the set's own ground.
+bool world_set_sunk(float x, float z);
 // The pictures of the whole map, WORLD_MAP_TEXELS squared each, 0xAARRGGBB. normals: the ground's normal, x in red
-// and z in green, how much of the sky it sees in blue, and 255 for sea in alpha. colours: the ground's colour, and
-// in alpha how much of the sun it sees, 0 in the shadow of a hill. False if memory ran out.
+// and z in green, how much of the sky it sees in blue, and how stony it is in alpha. colours: what the sand's own
+// colour is multiplied by, 128 for 1, and in alpha how much of the sun it sees, 0 in the shadow of a hill. False if
+// memory ran out.
 bool world_paint(const float *land, uint32_t *normals, uint32_t *colours);
-// The picture of fine detail, WORLD_DETAIL_TEXELS squared, which repeats: its normal's x and z in red and green, and
-// two grains, fine and coarse, in blue and alpha, each averaging 127.5 so they add no light or dark of their own.
-// False if memory ran out.
-bool world_paint_detail(uint32_t *detail);
 // Halves a square picture of side texels into smaller, which must hold side / 2 squared.
 void world_halve(const uint32_t *picture, uint32_t side, uint32_t *smaller);
 

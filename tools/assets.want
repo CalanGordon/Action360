@@ -1,0 +1,89 @@
+# The freely licensed (CC0) things the build fetches from Poly Haven (polyhaven.com), one a line: its kind, its name
+# there, and the size of its pictures. mac/assets.sh turns this list into tools/assets.txt, the files themselves with
+# their sizes and MD5 sums, and into ASSETS.md, who made each. tools/bake says what each is used for.
+
+# The ground and the streets
+texture asphalt_02 1k
+texture brushed_concrete 1k
+texture gravelly_sand 1k
+texture dry_ground_rocks 1k
+texture gravel_floor_02 1k
+texture withered_grass 1k
+texture leafy_grass 1k
+texture burned_ground_01 1k
+
+# The houses and the walls between them
+texture white_stucco 1k
+texture clay_roof_tiles_02 1k
+texture clay_roof_tiles_03 1k
+texture concrete_block_wall 1k
+texture painted_metal_shutter 1k
+texture dark_wooden_planks 1k
+texture beige_wall_001 1k
+texture oriented_strand_board 1k
+
+# The tank
+texture green_metal_rust 1k
+texture rusty_metal_02 1k
+
+# What stands in a street
+model street_lamp_01 1k
+model street_lamp_02 1k
+model fire_hydrant 1k
+model metal_trash_can 1k
+model concrete_road_barrier 1k
+model concrete_road_barrier_02 1k
+model covered_car 1k
+model old_tyre 1k
+model utility_box_01 1k
+model utility_box_02 1k
+model exterior_aircon_unit 1k
+model water_manhole_cover 1k
+model trashbag 1k
+model cardboard_box_01 1k
+model Barrel_01 1k
+model Barrel_02 1k
+model barrel_03 1k
+model propane_tank 1k
+model plastic_crate_02 1k
+model wooden_crate_02 1k
+model metal_jerrycan_green 1k
+model old_military_crate 1k
+model ammo_box 1k
+model planter_box_01 1k
+model potted_plant_04 1k
+model cement_bag 1k
+model can_rusted 1k
+model garden_gnome 1k
+model WetFloorSign_01 1k
+model football 1k
+model rusted_wheel_rim_01 1k
+model wooden_picnic_table 1k
+model painted_wooden_bench 1k
+model ladder_sectioned_01 1k
+model portable_generator 1k
+model plastic_bottle_gallon 1k
+model power_box_01 1k
+model hand_truck 1k
+
+# What grows and lies in the desert
+model namaqualand_boulder_02 1k
+model namaqualand_boulder_03 1k
+model namaqualand_boulder_05 1k
+model namaqualand_boulders_01 1k
+model namaqualand_rocks_01 1k
+model namaqualand_stones_01 1k
+model wild_rooibos_bush 1k
+model quiver_tree_01 1k
+model quiver_tree_02 1k
+model dead_quiver_branch_01 1k
+model dead_quiver_branch_02 1k
+model dead_quiver_trunk 1k
+model crystalline_iceplant 1k
+model shrub_02 1k
+model shrub_03 1k
+model shrub_04 1k
+model dry_branches_medium_01 1k
+model weed_plant_02 1k
+model grass_bermuda_01 1k
+model flower_gazania 1k

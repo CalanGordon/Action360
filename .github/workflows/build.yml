@@ -32,6 +32,8 @@ env:
   # (github.com/xenosworks/glslang-xenon; xsdk's docs/GETTING_STARTED.md, section 4), pinned to one commit, built
   # once and then kept in the cache.
   GLSLANG_SHA: d2f00185cf5feaa449f6e15c1894fb232b2b6bcd
+  # meshoptimizer, which the baker uses on this machine to make the models' far forms: v1.3.
+  MESHOPT_SHA: 9e1f07b159d3cb777f1c67ed31fc11fd117986f4
 
 jobs:
   build:
@@ -146,14 +148,69 @@ jobs:
           cc -std=gnu17 -O2 -Wall -Wextra -Werror tests/host_test.c src/world.c -lm -o "$RUNNER_TEMP/host_test"
           "$RUNNER_TEMP/host_test"
 
+      - name: Look for the textures and models in the cache
+        id: assets
+        uses: actions/cache/restore@v6
+        with:
+          path: assets
+          key: assets-${{ hashFiles('tools/assets.txt') }}
+
+      - name: Fetch the textures and models
+        if: steps.assets.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # Freely licensed (CC0) photographs and scans from Poly Haven, which ASSETS.md credits. tools/assets.txt
+          # lists each file: its MD5, its size, where it goes under assets/, and where it comes from. mac/assets.sh
+          # writes that list from tools/assets.want.
+          while read -r md5 size path url; do
+            [ -n "$md5" ] || continue
+            mkdir -p "assets/$(dirname "$path")"
+            printf 'url = "%s"\noutput = "assets/%s"\n' "$url" "$path"
+          done < tools/assets.txt > "$RUNNER_TEMP/assets.curl"
+          curl --fail --silent --show-error --location --retry 5 --retry-delay 2 --parallel --parallel-max 8 \
+            --user-agent "x360-homebrew-asset-fetch/1.0" --config "$RUNNER_TEMP/assets.curl"
+          awk '{ print $1 "  assets/" $3 }' tools/assets.txt | md5sum -c --quiet
+          du -sh assets
+
+      - name: Keep the textures and models in the cache
+        if: steps.assets.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: assets
+          key: assets-${{ hashFiles('tools/assets.txt') }}
+
       - name: Bake the world
         run: |
           set -euo pipefail
-          # The island's heights and the ground's pictures, worked out here and built into the .xex (tools/bake.c,
-          # src/assets.c), so the console starts by copying them.
-          cc -std=gnu17 -O2 -Wall -Wextra -Werror tools/bake.c src/world.c -lm -o "$RUNNER_TEMP/bake"
-          mkdir -p baked
-          "$RUNNER_TEMP/bake" baked
+          # The land, the set with all that stands on it, its light and the tank, worked out here and built into the
+          # .xex (tools/bake*.c, src/assets.c), so the console starts by copying them. meshoptimizer
+          # (github.com/zeux/meshoptimizer, MIT) makes the models' far forms; it runs here and is no part of the app.
+          src="$RUNNER_TEMP/meshoptimizer"
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/zeux/meshoptimizer.git "$MESHOPT_SHA"
+          git -C "$src" checkout -q FETCH_HEAD
+          obj="$RUNNER_TEMP/bake-obj"
+          mkdir -p "$obj"
+          ls "$src"/src/*.cpp | xargs -P 4 -I{} sh -c 'g++ -O2 -w -c "$1" -o "$2/$(basename "$1" .cpp).o"' _ {} "$obj"
+          cc -std=gnu17 -O2 -w -Ithird_party/stb -c tools/stb_impl.c -o "$obj/stb_impl.o"
+          cc -std=gnu17 -O2 -fopenmp -Wall -Wextra -isystem third_party/stb -I"$src/src" \
+            tools/bake.c tools/bake_base.c tools/bake_mesh.c tools/bake_gltf.c tools/bake_light.c tools/bake_set.c \
+            tools/bake_house.c tools/bake_tank.c tools/bake_preview.c tools/json.c src/world.c \
+            "$obj"/*.o -lstdc++ -lm -o "$RUNNER_TEMP/bake"
+          mkdir -p baked previews
+          "$RUNNER_TEMP/bake" assets baked previews
+          ls -l baked previews
+
+      - name: Publish the previews
+        run: |
+          set -euo pipefail
+          # Pictures of the set as this build baked it (tools/bake_preview.c), put on the release "latest" beside the
+          # last build that passed, so they can be looked at even if the app's own build then fails.
+          # mac/previews.sh fetches them.
+          printf 'commit=%s\n' "$GITHUB_SHA" > previews/preview_build.txt
+          if gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload latest previews/preview_*.jpg previews/preview_build.txt --repo "$GITHUB_REPOSITORY" --clobber
+          fi
 
       - name: Build the app
         run: |
@@ -194,6 +251,14 @@ jobs:
             cat "$XSDK_HOME/xsdk/LICENSE"
             echo
             cat "$XSDK_HOME/xsdk/THIRD_PARTY_NOTICES.md"
+            echo
+            echo "The textures and models are photographs and scans from Poly Haven, given to the public domain (CC0):"
+            echo
+            cat ASSETS.md
+            echo
+            echo "stb_image and stb_image_write (third_party/stb), by Sean Barrett:"
+            echo
+            cat third_party/stb/LICENSE
           } > out/NOTICES.txt
           {
             echo "The newest build of this app, replaced by every push."
