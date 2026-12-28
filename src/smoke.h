@@ -67,6 +67,9 @@ typedef struct {
 	float lift;
 	// How far over the ground its middle keeps, as a share of its size.
 	float clear;
+	// How many times larger to the eye than the merging angle it may be before it and those about it are drawn as
+	// fewer: 1 for a puff of a cloud of hundreds, more for one of a few, which are missed when they go.
+	float whole;
 } SmokePuff;
 
 enum {

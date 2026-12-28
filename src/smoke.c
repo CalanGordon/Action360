@@ -84,6 +84,7 @@ static SmokePuff *puff_new(Smoke *smoke)
 	chosen->rise = 0.12f;
 	chosen->grow_slows = 0.35f;
 	chosen->clear = 0.3f;
+	chosen->whole = 1.0f;
 	chosen->glow_fade = 6.0f;
 	chosen->life = 1.0f;
 	return chosen;
@@ -111,6 +112,8 @@ void smoke_burst(Smoke *smoke, Vec3 at, Vec3 away, const float dust[3])
 	flash->glow = 8.0f;
 	flash->glow_fade = 4.0f;
 	flash->clear = 0.0f;
+	// One puff, for a moment: never one of four.
+	flash->whole = 1000.0f;
 	paint(smoke, flash, FLASH, 1.0f, 1.0f);
 	// Dark smoke, thrown out fast and soon slowed, which its heat then lifts; lit by the flash for a moment.
 	for (uint32_t i = 0; i < 7; i++) {
@@ -125,6 +128,7 @@ void smoke_burst(Smoke *smoke, Vec3 at, Vec3 away, const float dust[3])
 		puff->grow_slows = 1.4f;
 		puff->life = random_between(smoke, 4.5f, 7.5f);
 		puff->thick = random_between(smoke, 4.0f, 6.0f);
+		puff->whole = 3.0f;
 		puff->lift = random_between(smoke, 1.8f, 3.0f);
 		puff->glow = random_between(smoke, 0.6f, 1.4f);
 		puff->glow_fade = 4.0f;
@@ -143,6 +147,7 @@ void smoke_burst(Smoke *smoke, Vec3 at, Vec3 away, const float dust[3])
 		puff->grow_slows = 1.2f;
 		puff->life = random_between(smoke, 3.5f, 6.5f);
 		puff->thick = random_between(smoke, 2.0f, 3.5f);
+		puff->whole = 3.0f;
 		paint(smoke, puff, dust, 0.85f, 1.05f);
 	}
 }
@@ -228,7 +233,8 @@ void smoke_puff(Smoke *smoke, Vec3 at, float size, const float colour[3])
 	puff->at = at;
 	puff->size = puff->size_made = size;
 	puff->life = 60.0f;
-	puff->thick = 0.96f;
+	puff->thick = 6.0f;
+	puff->whole = 1000.0f;
 	puff->rise = 0.0f;
 	puff->wander_x = 0.0f;
 	puff->wander_z = 0.0f;
@@ -273,6 +279,7 @@ static SmokePuff *fire_puff(Smoke *smoke, const SmokeSource *source, bool flame)
 		puff->grow = 1.0f;
 		puff->life = random_between(smoke, 0.5f, 0.9f);
 		puff->thick = 3.0f;
+		puff->whole = 3.0f;
 		puff->rise = 0.08f;
 		puff->lift = 3.0f;
 		puff->glow = random_between(smoke, 3.5f, 5.5f);
@@ -432,12 +439,14 @@ uint32_t smoke_sprites(const Smoke *smoke, Vec3 eye, Vec3 forward, float near_ra
 		}
 		// Thick smoke close by. A puff that is large on the screen costs the GPU its whole area, and a cloud the eye is
 		// in has many: so each time a puff's size as the eye sees it doubles, three in four go and the fourth hides
-		// what the four did, by how far off each is alone. Close to, a cloud is a few thick puffs.
+		// what the four did, by how far off each is alone. Close to, a cloud is a few thick puffs. A burst's few puffs
+		// are let grow three times as large first.
 		const float angle = size / away;
-		if (angle > merge_angle) {
+		const float merge = merge_angle * puff->whole;
+		if (angle > merge) {
 			// How many times it has doubled: 1 at twice the angle, 2 at four times, and no more than MERGES.
 			float level = 0.0f;
-			float ratio = angle / merge_angle;
+			float ratio = angle / merge;
 			while (ratio >= 2.0f && level < (float)MERGES) {
 				ratio *= 0.5f;
 				level += 1.0f;

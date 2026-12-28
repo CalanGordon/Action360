@@ -239,6 +239,8 @@ What is here so far: phase two, a map to test on.
   out the same again. And thick smoke close by: each time a puff's size to the eye doubles, three in four go and
   the fourth hides what the four did, because a puff costs the GPU its whole area on the screen and a cloud the
   eye is in would otherwise cost dozens of screens (xsdk's `docs/HARDWARE.md` has the console's pixel rates).
+  A burst's few puffs and a fire's flames are let grow three times as large to the eye first (`whole`), as one
+  of a few is missed when it goes, and a flash never goes.
   Plain C with no xsdk call: `tests/host_test.c` runs it and the baker's previews draw with it.
 - `src/smoke_draw.c`, `src/shaders/smoke.*`: the puffs on the GPU. Each is a square facing the eye whose corners
   the CPU writes each frame, into one of three blocks in turn (a block comes round only after the GPU is done
