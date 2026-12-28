@@ -301,10 +301,15 @@ static void shards(Wreck *wreck, const PackPiece *piece, bool blasted, Vec3 blas
 			const float a = (((float)i + 0.5f) / (float)across * 2.0f - 1.0f) * half.x;
 			const float b = (((float)j + 0.5f) / (float)up * 2.0f - 1.0f) * half.z;
 			body->at = vec3_add(centre, vec3_add(vec3_scale(axes[0], a), vec3_scale(axes[2], b)));
-			for (uint32_t k = 0; k < 3; k++)
-				body->axes[k] = axes[k];
-			const float size = random_between(wreck, 0.86f, 1.04f);
-			body->half = vec3(half.x / (float)across * size, half.y, half.z / (float)up * size);
+			// Turned its own way in the plane it lay in, and its own size: what breaks doesn't break into tiles.
+			const float turn = random_between(wreck, -3.14159f, 3.14159f);
+			const float c = cosf(turn), s = sinf(turn);
+			body->axes[0] = vec3_add(vec3_scale(axes[0], c), vec3_scale(axes[2], s));
+			body->axes[1] = axes[1];
+			body->axes[2] = vec3_sub(vec3_scale(axes[2], c), vec3_scale(axes[0], s));
+			// No wider either way than the lesser of its share of the piece, so that turned it is no larger than it.
+			const float share = fminf(half.x / (float)across, half.z / (float)up);
+			body->half = vec3(share * random_between(wreck, 0.6f, 1.15f), half.y, share * random_between(wreck, 0.6f, 1.15f));
 			if (blasted) {
 				Vec3 away = vec3_sub(body->at, blast_at);
 				away.y += 0.4f;

@@ -99,14 +99,11 @@ static const float BLEND_MIN = 1.0f;
 static const float OUT_OF_BOUNDS_SECONDS = 10.0f;
 static const uint32_t WARNING_ARGB = 0xFFFF5A36;
 // The gun: how fast a shell leaves it, metres a second, and how fast it falls; how long a shell flies, and how long
-// the gun takes to load, seconds; how far round where a shell bursts things break, metres, and how hard their
-// pieces are thrown on along its way, metres a second; and how far out the gunner's mark is laid.
+// the gun takes to load, seconds; and how far out the gunner's mark is laid. Its burst is src/wreck.h's.
 static const float SHELL_SPEED = 260.0f;
 static const float SHELL_FALL = 9.81f;
 static const float SHELL_SECONDS = 6.0f;
 static const float RELOAD_SECONDS = 1.6f;
-static const float BLAST_REACH = 2.0f;
-static const float BLAST_PUSH = 5.0f;
 static const float MARK_METRES = 150.0f;
 // Running into things: the least speed that breaks them, metres a second, how far round the place they break, and
 // how high on the hull it is looked for.
@@ -426,7 +423,8 @@ static uint32_t shell_fly(Shell *shell, Wreck *wreck, const World *world, float 
 	}
 	shell->live = false;
 	const float speed = vec3_length(shell->velocity);
-	return wreck_blast(wreck, shell->at, BLAST_REACH, vec3_scale(shell->velocity, speed > 1.0f ? BLAST_PUSH / speed : 0.0f));
+	return wreck_blast(wreck, shell->at, WRECK_BLAST_REACH,
+		vec3_scale(shell->velocity, speed > 1.0f ? WRECK_BLAST_PUSH / speed : 0.0f));
 }
 
 // What the tank runs into breaks, and slows it: looked for ahead of each front corner and its middle, or behind

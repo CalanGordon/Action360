@@ -26,6 +26,10 @@ enum {
 	WRECK_RUBBLE_CELLS = 512,
 };
 #define WRECK_RUBBLE_CELL 1.5f
+// A shell's burst: how far from it a piece breaks, metres, and how hard it throws the shards the way it flew,
+// metres a second. src/main.c's gun uses them, and the build's trial of it (tools/bake_trial.c).
+#define WRECK_BLAST_REACH 1.6f
+#define WRECK_BLAST_PUSH 5.0f
 
 enum { WRECK_STANDS, WRECK_FALLS, WRECK_GONE };
 enum { WRECK_FREE, WRECK_FLIES, WRECK_LIES };

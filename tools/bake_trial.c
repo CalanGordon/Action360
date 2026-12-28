@@ -15,9 +15,6 @@
 Hurt hurts[HURTS];
 uint32_t hurt_count;
 
-// A shell's burst, as src/main.c has it.
-static const float BLAST_REACH = 2.0f;
-static const float BLAST_PUSH = 5.0f;
 // A hit that takes one piece and no more.
 static const float SMALL = 0.3f;
 
@@ -96,15 +93,15 @@ static void hit(uint32_t building_number, uint32_t number, Vec3 eye, uint32_t sh
 	const WreckBuilding *const building = &wreck.buildings[building_number];
 	const Mesh *const mesh = meshes[building->mesh];
 	const PackPiece *const piece = &records[number];
-	const Vec3 push = vec3(-piece->out[0] * BLAST_PUSH, 0.0f, -piece->out[2] * BLAST_PUSH);
+	const Vec3 push = vec3(-piece->out[0] * WRECK_BLAST_PUSH, 0.0f, -piece->out[2] * WRECK_BLAST_PUSH);
 	const uint32_t whole = wreck_standing(&wreck, building_number);
 	const uint32_t blasted_before = wreck.blasted, fallen_before = wreck.fallen;
 	for (uint32_t s = 0; s < shots; s++) {
-		// The first at the wall in view, the next two bays along one way, the third two the other way.
-		const uint32_t target = s == 0 ? number : along_wall(building->first_piece, number, s % 2, 2);
+		// The first at the wall in view, the next two bays along one way, the third two the other way, and so on out.
+		const uint32_t target = s == 0 ? number : along_wall(building->first_piece, number, s % 2, 2 * ((s + 1) / 2));
 		Vec3 at = middle(&records[target]);
 		at.y += s == 1 ? lift : 0.0f;
-		(void)wreck_blast(&wreck, at, BLAST_REACH, push);
+		(void)wreck_blast(&wreck, at, WRECK_BLAST_REACH, push);
 		run(1.5f);
 	}
 	run(8.0f);
@@ -313,10 +310,10 @@ uint32_t trial_run(float (*height)(float x, float z))
 		(unsigned)felled, (unsigned)tried, tried ? (double)lying_in_all / (double)tried : 0.0, (unsigned)groundless);
 	free(whole);
 
-	// For the previews: a house hit once, a house hit three times, and a larger building hit twice, the second a
+	// For the previews: a house hit once, a house hit four times, and a larger building hit twice, the second a
 	// storey up.
-	hit_one(true, 13.0f, 1, 0.0f);
-	hit_one(true, 13.0f, 3, 0.0f);
+	hit_one(true, 11.0f, 1, 0.0f);
+	hit_one(true, 11.0f, 4, 0.0f);
 	hit_one(false, 24.0f, 2, 3.0f);
 	return failed;
 }
