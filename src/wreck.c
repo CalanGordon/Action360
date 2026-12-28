@@ -193,16 +193,26 @@ static bool line_box(Vec3 from, Vec3 delta, const float low[3], const float high
 bool wreck_meets(const Wreck *wreck, Vec3 from, Vec3 to, float *along, uint32_t *piece)
 {
 	const Vec3 delta = vec3_sub(to, from);
+	// The box round the line itself, a margin larger: nearly every piece lies outside it, and a few comparisons
+	// say so with no division, which matters to a console that asks this of thousands of pieces a frame.
+	const float low[3] = { fminf(from.x, to.x) - MARGIN, fminf(from.y, to.y) - MARGIN, fminf(from.z, to.z) - MARGIN };
+	const float high[3] = { fmaxf(from.x, to.x) + MARGIN, fmaxf(from.y, to.y) + MARGIN, fmaxf(from.z, to.z) + MARGIN };
 	float least = 2.0f;
 	uint32_t found = PACK_NONE;
 	for (uint32_t b = 0; b < wreck->building_count; b++) {
 		const WreckBuilding *const building = &wreck->buildings[b];
+		if (building->low[0] > high[0] || building->high[0] < low[0] || building->low[2] > high[2] ||
+			building->high[2] < low[2] || building->low[1] > high[1] || building->high[1] < low[1])
+			continue;
 		float enter;
 		if (!line_box(from, delta, building->low, building->high, MARGIN, &enter) || enter >= least)
 			continue;
 		for (uint32_t i = 0; i < building->piece_count; i++) {
 			const uint32_t number = building->first_piece + i;
 			const PackPiece *const own = &wreck->pieces[number];
+			if (own->low[0] > high[0] || own->high[0] < low[0] || own->low[2] > high[2] || own->high[2] < low[2] ||
+				own->low[1] > high[1] || own->high[1] < low[1])
+				continue;
 			if (wreck->state[number] == WRECK_GONE || !own->run_count)
 				continue;
 			if (!line_box(from, delta, own->low, own->high, MARGIN, &enter) || enter >= least)
@@ -442,8 +452,10 @@ static void settle(Wreck *wreck, WreckBuilding *building)
 	uint32_t footing = 0;
 	for (uint32_t i = 0; i < count; i++)
 		footing += pieces[i].kind == PACK_WALL && pieces[i].under == PACK_NONE && state[i] == WRECK_STANDS;
-	if (footing * 2 < building->footing)
+	if (footing * 2 < building->footing && !building->doomed) {
 		building->doomed = true;
+		wreck->felled++;
+	}
 	while (!building->doomed) {
 		// Walls on the ground, and walls on what is held, from the ground up.
 		for (bool more = true; more;) {

@@ -832,8 +832,10 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 	log_run(&lately);
 	xsdk_log_write("app: put back from past the border %u times", (unsigned)times_put_back);
 	xsdk_log_write("app: the gun fired %u shells; %u pieces of buildings were broken, %u of them by the tank's hull, and "
-				   "%u more fell for want of anything to hold them; %u pieces were taken from the picture",
-		(unsigned)fired, (unsigned)wreck.blasted, (unsigned)rammed, (unsigned)wreck.fallen, (unsigned)scene->taken);
+				   "%u more fell for want of anything to hold them, %u buildings coming down whole; %u pieces were taken from "
+				   "the picture",
+		(unsigned)fired, (unsigned)wreck.blasted, (unsigned)rammed, (unsigned)wreck.fallen, (unsigned)wreck.felled,
+		(unsigned)scene->taken);
 	check("app: every piece that broke or fell was taken from the picture", scene->taken == wreck.blasted + wreck.fallen);
 	if (all.frames)
 		xsdk_log_write("app: in all %u frames at %.1f a second, %u of them slow", (unsigned)all.frames,

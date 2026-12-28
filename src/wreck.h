@@ -101,6 +101,8 @@ typedef struct {
 	// Counts since the start.
 	uint32_t blasted;
 	uint32_t fallen;
+	// How many buildings have lost so much of what they stood on that they came down whole.
+	uint32_t felled;
 } Wreck;
 
 // Sets up for a pack's pieces and meshes, which must outlive it; middle_x and middle_z are the map's middle. False
