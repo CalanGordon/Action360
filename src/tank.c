@@ -17,6 +17,11 @@ static const float TURRET_RATE = 1.1f;
 static const float GUN_RATE = 0.6f;
 static const float GUN_LOW = -0.14f;
 static const float GUN_HIGH = 0.33f;
+// How far the gun slides back from a shot, metres, and how fast it runs out again, metres a second; and how far
+// the shot rocks the hull, radians.
+static const float RECOIL = 0.42f;
+static const float RUN_OUT = 0.75f;
+static const float ROCK = 0.022f;
 // How fast it settles onto the ground under it, a second.
 static const float SETTLE = 9.0f;
 // How far from the map's edge it may go.
@@ -85,6 +90,8 @@ static void pose(const Tank *tank, const PackTank *parts, float hull[3][4], floa
 	const float rise_x[3] = { cosf(tank->gun), sinf(tank->gun), 0.0f };
 	const float rise_y[3] = { -sinf(tank->gun), cosf(tank->gun), 0.0f };
 	rows_of(turret, parts->gun_at, rise_x, rise_y, AXIS_Z, gun);
+	for (uint32_t r = 0; r < 3; r++)
+		gun[r][3] -= gun[r][0] * tank->recoil;
 }
 
 void tank_start(Tank *tank, const Scene *scene, const World *world)
@@ -137,6 +144,27 @@ void tank_move(Tank *tank, const Scene *scene, const World *world, const TankOrd
 	const float turret_asked = wrapped(orders->aim_yaw - tank->yaw);
 	tank->turret = wrapped(tank->turret + clampf(wrapped(turret_asked - tank->turret), -TURRET_RATE * seconds, TURRET_RATE * seconds));
 	tank->gun = toward(tank->gun, clampf(orders->aim_pitch + 0.10f, GUN_LOW, GUN_HIGH), GUN_RATE * seconds);
+	tank->recoil = toward(tank->recoil, 0.0f, RUN_OUT * seconds);
+}
+
+void tank_muzzle(const Tank *tank, const Scene *scene, Vec3 *at, Vec3 *along)
+{
+	const PackTank *const parts = &scene->header->tank;
+	float hull[3][4];
+	float turret[3][4];
+	float gun[3][4];
+	pose(tank, parts, hull, turret, gun);
+	*along = vec3(gun[0][0], gun[1][0], gun[2][0]);
+	*at = vec3(gun[0][3] + gun[0][0] * parts->muzzle, gun[1][3] + gun[1][0] * parts->muzzle,
+		gun[2][3] + gun[2][0] * parts->muzzle);
+}
+
+void tank_fire(Tank *tank)
+{
+	tank->recoil = RECOIL;
+	// Its nose lifts from a shot ahead, and the side the gun points over from a shot abeam.
+	tank->pitch += ROCK * cosf(tank->turret);
+	tank->roll += ROCK * sinf(tank->turret);
 }
 
 void tank_shadow(const Tank *tank, Scene *scene)

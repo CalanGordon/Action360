@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 enum {
-	PACK_MAGIC = 0x41435408,
+	PACK_MAGIC = 0x41435409,
 	// A vertex: its place (three floats), its marks (four bytes: how much sky it sees, how it sways in wind, soot, and
 	// one spare), its normal and its tangent (four signed bytes each, the tangent's fourth the bitangent's sign), and
 	// its place on its picture (two floats). src/shaders/object.vert reads them in this order.
@@ -17,6 +17,8 @@ enum {
 	// A draw takes this many indices at the most (xsdk's include/xsdk/gpu.h), so a part holds no more.
 	PACK_PART_INDICES_MAX = 65535,
 	PACK_BORDER_MAX = 32,
+	// How many shapes of broken slab the wreckage is made of.
+	PACK_SHARDS = 6,
 };
 
 // Texture formats. The first two are 4 by 4 blocks of 16-bit words, big-endian here; the third is a 32-bit word a
@@ -37,6 +39,20 @@ enum {
 	PACK_GLASS = 4,
 	// Its normals picture is absent.
 	PACK_FLAT = 8,
+};
+
+// What a part is, as bits.
+enum {
+	// The inside of a building: drawn only once the building has lost a piece, and in no far form.
+	PACK_INNER = 1,
+};
+
+// What a piece of a building is.
+enum {
+	// A piece of wall: it stands on the piece under it, or hangs between the two beside it.
+	PACK_WALL,
+	// A piece of roof or of a floor: it lies on the walls that carry it, or on the slabs beside it.
+	PACK_SLAB,
 };
 
 // What an object is, as bits.
@@ -90,6 +106,8 @@ typedef struct {
 	uint32_t far_index_count;
 	// What its colour is multiplied by.
 	float tint[3];
+	// PACK_INNER, or 0.
+	uint32_t flags;
 } PackPart;
 
 typedef struct {
@@ -98,7 +116,41 @@ typedef struct {
 	// A ball round all of it, in its own axes.
 	float centre[3];
 	float radius;
+	// The pieces it comes apart in, where it is a building: numbers into the pack's pieces. Such a mesh is built
+	// where it stands, and one thing alone is made of it.
+	uint32_t first_piece;
+	uint32_t piece_count;
 } PackMesh;
+
+// A piece of a building, which can come away from it (src/wreck.h).
+typedef struct {
+	// PACK_WALL or PACK_SLAB.
+	uint32_t kind;
+	// The box round it, in the world.
+	float low[3];
+	float high[3];
+	// A wall's: the unit vector out of the building through it. A slab's: up.
+	float out[3];
+	// Pieces, by their number in their mesh; PACK_NONE for none. A wall's under is the piece it stands on, none for
+	// the ground. A slab's is no piece: it is how many slabs from a wall that carries one it may lie and still be
+	// held, PACK_NONE for one that nothing but the whole building's fall brings down.
+	uint32_t under;
+	// A wall's: the walls beside it, either way along, and third the slab it carries. A slab's: the slabs beside it.
+	uint32_t links[4];
+	// Its triangles: runs of the pack's indices.
+	uint32_t first_run;
+	uint32_t run_count;
+	// What its wreckage is made of.
+	uint32_t material;
+	float tint[3];
+} PackPiece;
+
+// A run of a piece's triangles in the near form of one part: numbers into the pack's indices. It starts on a whole
+// 32-bit word and is whole words long, so it can be written over without reading.
+typedef struct {
+	uint32_t first_index;
+	uint32_t index_count;
+} PackRun;
 
 typedef struct {
 	uint32_t mesh;
@@ -162,6 +214,15 @@ typedef struct {
 	// 16-bit, big-endian.
 	uint32_t index_count;
 	uint32_t indices_at;
+	// The pieces buildings come apart in, and the runs of indices that draw them.
+	uint32_t piece_count;
+	uint32_t pieces_at;
+	uint32_t run_count;
+	uint32_t runs_at;
+	// Wreckage: broken slabs, each a mesh a metre across about its own middle, thin along its y; and a shell in
+	// flight, a mesh that lies along its x.
+	uint32_t shards[PACK_SHARDS];
+	uint32_t shell;
 	// The sun's view of everything that stands still: how far along its rays the first thing lit lies, 16 bits a
 	// texel, big-endian, rows from the top. A place in the world times shadow_rows is where it falls in that picture
 	// (0 to 1 across and down) and its own depth (0 nearest the sun to 1).

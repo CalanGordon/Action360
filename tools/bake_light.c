@@ -266,6 +266,9 @@ void light_shade(void)
 					const float other = sky_seen(tree, at, vec3_scale(normal, -1.0f), reach, !mesh->placed);
 					seen = fmaxf(seen, other);
 				}
+				// The inside of a building is lit by what comes in at its windows, which no ray here finds.
+				if (part->inner)
+					seen = fmaxf(seen, 0.3f);
 				vertex->marks[MARK_SKY] = (uint8_t)(255.0f * powf(seen, 0.8f) + 0.5f);
 			}
 		}

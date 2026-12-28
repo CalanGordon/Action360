@@ -105,10 +105,14 @@ enum {
 typedef struct {
 	uint32_t material;
 	float tint[3];
+	// The inside of a building (PACK_INNER): made while mesh_inner is set.
+	bool inner;
 	Vertex *vertices;
 	uint32_t vertex_count;
 	uint32_t vertex_room;
 	uint32_t *indices;
+	// Which piece of its mesh each triangle is part of, from 1; 0 for none.
+	uint32_t *pieces;
 	uint32_t index_count;
 	uint32_t index_room;
 	// The far form's triangles, of the same vertices; far_same where they are the near form's.
@@ -116,6 +120,30 @@ typedef struct {
 	uint32_t far_count;
 	bool far_same;
 } Part;
+
+// A piece of a mesh that can come away (src/pack.h, PackPiece). Here pieces are numbered from 1, 0 for none.
+typedef struct {
+	uint32_t kind;
+	float out[3];
+	// A wall's: the piece it stands on.
+	uint32_t under;
+	uint32_t links[4];
+	// What mesh_finish_pieces works out: the box round it, what its wreckage is made of, and for a slab how many
+	// slabs from a wall that carries one it may lie (PACK_NONE for any).
+	float low[3];
+	float high[3];
+	uint32_t material;
+	float tint[3];
+	uint32_t limit;
+} PieceInfo;
+
+// A run of a piece's triangles in a part's near form: a piece, a part of its mesh, and indices of that part.
+typedef struct {
+	uint32_t piece;
+	uint32_t part;
+	uint32_t first;
+	uint32_t count;
+} Run;
 
 typedef struct {
 	char name[64];
@@ -131,6 +159,11 @@ typedef struct {
 	// The box round it.
 	float low[3];
 	float high[3];
+	// The pieces it comes apart in, for a building, and their triangles; none for anything else.
+	PieceInfo *piece_info;
+	uint32_t piece_count;
+	Run *runs;
+	uint32_t run_count;
 } Mesh;
 
 typedef struct {
@@ -145,6 +178,11 @@ extern uint32_t object_count;
 // A new mesh, in the list.
 Mesh *mesh_new(const char *name);
 uint32_t mesh_index(const Mesh *mesh);
+// The piece the triangles made from now on are part of, 0 for none; and whether they are the inside of a building.
+extern uint32_t mesh_piece;
+extern bool mesh_inner;
+// A new piece of a mesh, out the way it faces: its number, from 1.
+uint32_t mesh_piece_new(Mesh *mesh, uint32_t kind, Vec3 out);
 // The mesh's part of a material and tint, made if it has none.
 Part *mesh_part(Mesh *mesh, uint32_t material, const float tint[3]);
 uint32_t part_vertex(Part *part, const Vertex *vertex);
@@ -183,6 +221,10 @@ void mesh_finish(Mesh *mesh, uint32_t near_triangles, uint32_t far_triangles);
 // Before mesh_finish: takes out of each part the triangles that add nothing to its shape, a level roof's or a plain
 // wall's, leaving the part's own edge alone and moving nothing further than metres.
 void mesh_tidy(Mesh *mesh, float metres);
+// For a building, in place of mesh_finish: joins vertices, puts each part's triangles in the order of their
+// pieces, in runs a whole number of words long, cuts a part too long for one draw in two, gives the outside a far
+// form of about far_triangles and the inside none, and works out each piece's box, wreckage and hold.
+void mesh_finish_pieces(Mesh *mesh, uint32_t far_triangles);
 // The ball and the box round it.
 void mesh_bounds(Mesh *mesh);
 uint32_t mesh_triangles(const Mesh *mesh);
@@ -277,6 +319,8 @@ void city_build(const char *assets, float (*height)(float x, float z), PackHeade
 // The unit vector to the sun, which the sky's picture decides: after city_build.
 Vec3 city_sun(void);
 void tank_build(const char *assets, PackHeader *header);
+// The shards a building leaves as it comes apart, and the tank's shell: after city_build.
+void wreck_build(PackHeader *header);
 // Draws the tank's parts where they sit when it stands at a place, for the previews: each call is one mesh and its
 // rows.
 void tank_pose(const PackHeader *header, Vec3 at, float yaw, void (*draw)(const Mesh *mesh, const float rows[3][4]));

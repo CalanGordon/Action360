@@ -25,6 +25,7 @@ add_executable(app
 	src/main.c
 	src/scene.c
 	src/tank.c
+	src/wreck.c
 	src/world.c
 )
 set_target_properties(app PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)

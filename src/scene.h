@@ -46,6 +46,9 @@ typedef struct {
 	const PackPart *parts;
 	const PackMesh *meshes;
 	const PackObject *objects;
+	// What comes apart: the buildings' pieces, and the runs of indices each is drawn by.
+	const PackPiece *pieces;
+	const PackRun *runs;
 	XsdkTexture *textures;
 	uint32_t texture_count;
 	XsdkTexture sun;
@@ -55,6 +58,10 @@ typedef struct {
 	uint32_t item_count;
 	// Each thing's forms this frame (scene.c, FORM_*).
 	uint8_t *forms;
+	// For each mesh, whether a piece of it has gone: it is then drawn in its near form, with its inside. And how many
+	// pieces have gone in all.
+	uint8_t *hurt;
+	uint32_t taken;
 	// Where each thing's fade starts, and 1 over its stretch.
 	float *fades;
 	XsdkShader vertex;
@@ -80,6 +87,15 @@ typedef struct {
 	bool boxes;
 } Scene;
 
+// A shard of wreckage to draw: which of the pack's meshes, its own axes into the world (it is a unit across, so they
+// size it too), and the material and colour of what broke.
+typedef struct {
+	uint32_t mesh;
+	uint32_t material;
+	float tint[3];
+	float rows[3][4];
+} SceneShard;
+
 // Reads the pack and builds it all; false, with the reason in the log, if anything failed.
 bool scene_load(Scene *scene, const char *path);
 void scene_free(Scene *scene);
@@ -96,6 +112,10 @@ void scene_begin(Scene *scene, const GroundView *view, float seconds, bool plain
 SceneCount scene_draw(Scene *scene, const WorldFrustum *frustum);
 // Draws one mesh at rows, its own axes into the world: a part of the tank. run is how far its picture has run.
 SceneCount scene_draw_mesh(Scene *scene, uint32_t mesh, const float rows[3][4], float run);
+// Takes a piece of a mesh away for good: its triangles draw nothing from the next frame on.
+void scene_take(Scene *scene, uint32_t piece, uint32_t mesh);
+// Draws wreckage: each shard in view and near enough.
+SceneCount scene_draw_shards(Scene *scene, const WorldFrustum *frustum, const SceneShard *shards, uint32_t shard_count);
 // What the land is drawn with that the scene holds. After scene_begin.
 void scene_ground_look(const Scene *scene, GroundLook *look);
 // Ends the scene's draws, leaving the GPU's state as the text needs it.

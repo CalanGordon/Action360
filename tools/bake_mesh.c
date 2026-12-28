@@ -43,7 +43,7 @@ Part *mesh_part(Mesh *mesh, uint32_t material, const float tint[3])
 		fail("%s asks for a material there isn't", mesh->name);
 	for (uint32_t i = 0; i < mesh->part_count; i++) {
 		Part *const part = &mesh->parts[i];
-		if (part->material == material && part->tint[0] == tint[0] && part->tint[1] == tint[1] &&
+		if (part->material == material && part->inner == mesh_inner && part->tint[0] == tint[0] && part->tint[1] == tint[1] &&
 			part->tint[2] == tint[2])
 			return part;
 	}
@@ -52,6 +52,7 @@ Part *mesh_part(Mesh *mesh, uint32_t material, const float tint[3])
 	memset(part, 0, sizeof *part);
 	part->material = material;
 	memcpy(part->tint, tint, sizeof part->tint);
+	part->inner = mesh_inner;
 	part->far_same = true;
 	return part;
 }
@@ -71,7 +72,9 @@ void part_triangle(Part *part, uint32_t a, uint32_t b, uint32_t c)
 	if (part->index_count + 3 > part->index_room) {
 		part->index_room = part->index_room ? part->index_room * 2 : 768;
 		part->indices = regrow(part->indices, part->index_room * sizeof part->indices[0]);
+		part->pieces = regrow(part->pieces, part->index_room / 3 * sizeof part->pieces[0]);
 	}
+	part->pieces[part->index_count / 3] = mesh_piece;
 	part->indices[part->index_count++] = a;
 	part->indices[part->index_count++] = b;
 	part->indices[part->index_count++] = c;
@@ -441,6 +444,263 @@ void mesh_finish(Mesh *mesh, uint32_t near_triangles, uint32_t far_triangles)
 		part->vertices = used;
 		part->vertex_count = part->vertex_room = used_count;
 	}
+	mesh_bounds(mesh);
+}
+
+
+uint32_t mesh_piece;
+bool mesh_inner;
+
+uint32_t mesh_piece_new(Mesh *mesh, uint32_t kind, Vec3 out)
+{
+	mesh->piece_info = regrow(mesh->piece_info, (mesh->piece_count + 1) * sizeof mesh->piece_info[0]);
+	PieceInfo *const info = &mesh->piece_info[mesh->piece_count];
+	memset(info, 0, sizeof *info);
+	info->kind = kind;
+	info->out[0] = out.x;
+	info->out[1] = out.y;
+	info->out[2] = out.z;
+	return ++mesh->piece_count;
+}
+
+// A triangle on its way into the order of the pieces.
+typedef struct {
+	uint32_t piece;
+	uint32_t order;
+	uint32_t corners[3];
+} Sorted;
+
+static int by_piece(const void *a, const void *b)
+{
+	const Sorted *const ta = a, *const tb = b;
+	// Triangles of no piece go last.
+	const uint32_t ka = ta->piece ? ta->piece : 0xFFFFFFFFu, kb = tb->piece ? tb->piece : 0xFFFFFFFFu;
+	if (ka != kb)
+		return ka < kb ? -1 : 1;
+	return ta->order < tb->order ? -1 : ta->order > tb->order;
+}
+
+static int by_run(const void *a, const void *b)
+{
+	const Run *const ra = a, *const rb = b;
+	if (ra->piece != rb->piece)
+		return ra->piece < rb->piece ? -1 : 1;
+	return ra->part < rb->part ? -1 : ra->part > rb->part;
+}
+
+void mesh_finish_pieces(Mesh *mesh, uint32_t far_triangles)
+{
+	// Fewer than a draw holds, so that a part cut here is never cut again when the pack is written.
+	enum { LIMIT = 60000 };
+	const uint32_t kept_piece = mesh_piece;
+	Part *made = NULL;
+	uint32_t made_count = 0;
+	for (uint32_t p = 0; p < mesh->part_count; p++) {
+		Part *const part = &mesh->parts[p];
+		if (!part->index_count) {
+			free(part->vertices);
+			free(part->indices);
+			free(part->pieces);
+			continue;
+		}
+		// Join the vertices that are the same in every number.
+		uint32_t *const remap = need(part->vertex_count * sizeof remap[0]);
+		const size_t unique = meshopt_generateVertexRemap(remap, part->indices, part->index_count, part->vertices,
+			part->vertex_count, sizeof part->vertices[0]);
+		Vertex *const joined = need(unique * sizeof joined[0]);
+		meshopt_remapVertexBuffer(joined, part->vertices, part->vertex_count, sizeof part->vertices[0], remap);
+		meshopt_remapIndexBuffer(part->indices, part->indices, part->index_count, remap);
+		free(remap);
+		free(part->vertices);
+		part->vertices = joined;
+		part->vertex_count = part->vertex_room = (uint32_t)unique;
+
+		const uint32_t triangles = part->index_count / 3;
+		Sorted *const sorted = need(triangles * sizeof sorted[0]);
+		for (uint32_t t = 0; t < triangles; t++)
+			sorted[t] = (Sorted){ part->pieces[t], t, { part->indices[t * 3], part->indices[t * 3 + 1], part->indices[t * 3 + 2] } };
+		qsort(sorted, triangles, sizeof sorted[0], by_piece);
+		// Which of the parts this one is cut into last took each vertex, and the vertex's number there.
+		uint32_t *const taken = need(part->vertex_count * sizeof taken[0]);
+		uint32_t *const number = need(part->vertex_count * sizeof number[0]);
+		uint32_t cut = 0;
+		for (uint32_t first = 0; first < triangles;) {
+			cut++;
+			Part out = { .material = part->material, .inner = part->inner, .far_same = true };
+			memcpy(out.tint, part->tint, sizeof out.tint);
+			uint32_t at = first;
+			while (at < triangles) {
+				uint32_t last = at;
+				while (last < triangles && sorted[last].piece == sorted[at].piece)
+					last++;
+				// A run goes in whole: it may bring three new vertices a triangle, and one more triangle to even it.
+				const uint32_t more = (last - at + 1) * 3;
+				if (at > first && (out.index_count + more > LIMIT || out.vertex_count + more > LIMIT))
+					break;
+				const uint32_t run_first = out.index_count;
+				mesh_piece = sorted[at].piece;
+				for (uint32_t t = at; t < last; t++) {
+					uint32_t corners[3];
+					for (uint32_t k = 0; k < 3; k++) {
+						const uint32_t v = sorted[t].corners[k];
+						if (taken[v] != cut) {
+							taken[v] = cut;
+							number[v] = part_vertex(&out, &part->vertices[v]);
+						}
+						corners[k] = number[v];
+					}
+					part_triangle(&out, corners[0], corners[1], corners[2]);
+				}
+				if (sorted[at].piece) {
+					// An even number of triangles is a whole number of 32-bit words of 16-bit indices: one more, of no
+					// size, where it is odd.
+					if ((last - at) % 2)
+						part_triangle(&out, out.indices[run_first], out.indices[run_first], out.indices[run_first]);
+					mesh->runs = regrow(mesh->runs, (mesh->run_count + 1) * sizeof mesh->runs[0]);
+					mesh->runs[mesh->run_count++] =
+						(Run){ .piece = sorted[at].piece, .part = made_count, .first = run_first, .count = out.index_count - run_first };
+				}
+				at = last;
+			}
+			first = at;
+			made = regrow(made, (made_count + 1) * sizeof made[0]);
+			made[made_count++] = out;
+		}
+		free(taken);
+		free(number);
+		free(sorted);
+		free(part->vertices);
+		free(part->indices);
+		free(part->pieces);
+	}
+	mesh_piece = kept_piece;
+	free(mesh->parts);
+	mesh->parts = made;
+	mesh->part_count = made_count;
+
+	// The far form is of the outside alone, and of its real triangles.
+	uint32_t whole = 0;
+	for (uint32_t p = 0; p < mesh->part_count; p++) {
+		const Part *const part = &mesh->parts[p];
+		for (uint32_t i = 0; i + 2 < part->index_count && !part->inner; i += 3)
+			whole += part->indices[i] != part->indices[i + 1];
+	}
+	for (uint32_t p = 0; p < mesh->part_count; p++) {
+		Part *const part = &mesh->parts[p];
+		if (part->inner) {
+			part->far_same = false;
+			continue;
+		}
+		uint32_t *const real = need((part->index_count + 3) * sizeof real[0]);
+		uint32_t real_count = 0;
+		for (uint32_t i = 0; i + 2 < part->index_count; i += 3) {
+			if (part->indices[i] == part->indices[i + 1])
+				continue;
+			memcpy(real + real_count, part->indices + i, 3 * sizeof real[0]);
+			real_count += 3;
+		}
+		const float share = (float)(real_count / 3) / (float)(whole ? whole : 1);
+		uint32_t target = (uint32_t)((float)far_triangles * share) * 3;
+		target = target < 24 ? 24 : target;
+		if (far_triangles && real_count / 3 > 12 && target < real_count) {
+			part->far = need(real_count * sizeof part->far[0]);
+			part->far_count = simplify(part, real, real_count, target, 0.2f,
+				!(materials[part->material].record.flags & PACK_CUT), part->far);
+			part->far_same = false;
+			if (part->far_count >= real_count) {
+				free(part->far);
+				part->far = NULL;
+				part->far_count = 0;
+				part->far_same = true;
+			} else {
+				meshopt_optimizeVertexCache(part->far, part->far, part->far_count, part->vertex_count);
+			}
+		}
+		free(real);
+	}
+
+	// Each piece's box, and what the most of its outside is made of: its wreckage is that.
+	float *const most = need((mesh->piece_count + 1) * sizeof most[0]);
+	for (uint32_t i = 0; i < mesh->piece_count; i++) {
+		PieceInfo *const info = &mesh->piece_info[i];
+		for (uint32_t k = 0; k < 3; k++) {
+			info->low[k] = 1e30f;
+			info->high[k] = -1e30f;
+		}
+		info->tint[0] = info->tint[1] = info->tint[2] = 1.0f;
+		most[i] = -1.0f;
+	}
+	for (uint32_t r = 0; r < mesh->run_count; r++) {
+		const Run *const run = &mesh->runs[r];
+		const Part *const part = &mesh->parts[run->part];
+		PieceInfo *const info = &mesh->piece_info[run->piece - 1];
+		float area = 0.0f;
+		for (uint32_t i = run->first; i + 2 < run->first + run->count; i += 3) {
+			const Vertex *const a = &part->vertices[part->indices[i]];
+			const Vertex *const b = &part->vertices[part->indices[i + 1]];
+			const Vertex *const c = &part->vertices[part->indices[i + 2]];
+			if (a == b)
+				continue;
+			const Vertex *const corners[3] = { a, b, c };
+			for (uint32_t n = 0; n < 3; n++)
+				for (uint32_t k = 0; k < 3; k++) {
+					info->low[k] = fminf(info->low[k], corners[n]->p[k]);
+					info->high[k] = fmaxf(info->high[k], corners[n]->p[k]);
+				}
+			area += 0.5f * vec3_length(vec3_cross(vec3(b->p[0] - a->p[0], b->p[1] - a->p[1], b->p[2] - a->p[2]),
+				vec3(c->p[0] - a->p[0], c->p[1] - a->p[1], c->p[2] - a->p[2])));
+		}
+		// The inside counts only where a piece has no outside, and glass never.
+		if (part->inner || (materials[part->material].record.flags & PACK_GLASS))
+			area *= 0.001f;
+		if (area > most[run->piece - 1]) {
+			most[run->piece - 1] = area;
+			info->material = part->material;
+			memcpy(info->tint, part->tint, sizeof info->tint);
+		}
+	}
+	free(most);
+	uint32_t empty = 0;
+	for (uint32_t i = 0; i < mesh->piece_count; i++) {
+		PieceInfo *const info = &mesh->piece_info[i];
+		if (info->low[0] > info->high[0]) {
+			memset(info->low, 0, sizeof info->low);
+			memset(info->high, 0, sizeof info->high);
+			empty++;
+		}
+	}
+	if (empty)
+		printf("bake: %s has %u pieces of %u with no triangles\n", mesh->name, (unsigned)empty, (unsigned)mesh->piece_count);
+	qsort(mesh->runs, mesh->run_count, sizeof mesh->runs[0], by_run);
+
+	// How far each slab lies from a wall that carries one, a slab at a time through the slabs beside it. One more than
+	// that it may come to lie and still be held; a slab no wall leads to is held whatever.
+	uint32_t *const reach = need((mesh->piece_count + 1) * sizeof reach[0]);
+	uint32_t *const queue = need((mesh->piece_count + 1) * sizeof queue[0]);
+	uint32_t queued = 0;
+	memset(reach, 0xFF, (mesh->piece_count + 1) * sizeof reach[0]);
+	for (uint32_t i = 0; i < mesh->piece_count; i++) {
+		const PieceInfo *const info = &mesh->piece_info[i];
+		const uint32_t slab = info->kind == PACK_WALL ? info->links[2] : 0;
+		if (slab && mesh->piece_info[slab - 1].kind == PACK_SLAB && reach[slab] == 0xFFFFFFFFu) {
+			reach[slab] = 0;
+			queue[queued++] = slab;
+		}
+	}
+	for (uint32_t q = 0; q < queued; q++) {
+		const PieceInfo *const info = &mesh->piece_info[queue[q] - 1];
+		for (uint32_t k = 0; k < 4; k++) {
+			const uint32_t beside = info->links[k];
+			if (beside && mesh->piece_info[beside - 1].kind == PACK_SLAB && reach[beside] == 0xFFFFFFFFu) {
+				reach[beside] = reach[queue[q]] + 1;
+				queue[queued++] = beside;
+			}
+		}
+	}
+	for (uint32_t i = 0; i < mesh->piece_count; i++)
+		mesh->piece_info[i].limit = reach[i + 1] == 0xFFFFFFFFu ? PACK_NONE : reach[i + 1] + 1;
+	free(queue);
+	free(reach);
 	mesh_bounds(mesh);
 }
 

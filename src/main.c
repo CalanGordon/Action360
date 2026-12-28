@@ -1,14 +1,16 @@
 // Action, phase two: a map to test on. A block of Las Vegas round a hotel on Boulder Highway, made by the build from
 // a survey of the real place (tools/map, tools/bake*.c, ASSETS.md): its ground photographed from the air, its
 // buildings and trees as a laser scan found them, lit by a sun whose shadows the build baked, under a photograph of
-// a sky, and a tank to drive through it. Everything is drawn by the two radii: at its best inside the near radius
+// a sky, and a tank to drive through it, whose gun and hull break the buildings (src/wreck.h): a piece at a time, and
+// what then has nothing to hold it falls. Everything is drawn by the two radii: at its best inside the near radius
 // and cheaper past it, the change made by distance alone (src/world.h for the land, src/scene.h for what stands on
 // it).
 //
 // The map has a border. Past it the town goes on, plainer, for a kilometre and more, and a clock runs: ten seconds,
 // and whoever is out there is put back in the middle.
 //
-// The controls. In the tank: the left stick drives and steers, the right one looks, and the turret follows the look.
+// The controls. In the tank: the left stick drives and steers, the right one looks, the turret follows the look and
+// the right trigger fires the gun, at the cross on the screen; driving into a building breaks what the hull meets.
 // Y leaves the tank for an eye that flies, and comes back: flying, the left stick moves (a click of it for speed),
 // the right one looks and the triggers rise and sink. The D-pad tunes the radii: left and right the near radius, up
 // and down the blend before it. X shows the land's levels in colours. Start hides the text. Back ends, as does the
@@ -28,6 +30,7 @@
 #include "scene.h"
 #include "tank.h"
 #include "world.h"
+#include "wreck.h"
 #include "xsdk/gpu.h"
 #include "xsdk/kernel.h"
 #include "xsdk/log.h"
@@ -62,6 +65,8 @@ enum {
 	REPEAT_EVERY_FRAMES = 4,
 	// A frame this long missed its refresh.
 	SLOW_FRAME_US = 25000,
+	// Shells in flight at once, at the most.
+	SHELLS = 4,
 };
 
 // Colours stay out of the enum: one past INT_MAX would make every constant in it unsigned (xsdk:docs/PITFALLS.md,
@@ -93,6 +98,21 @@ static const float BLEND_MIN = 1.0f;
 // How long a player may be past the border before they are put back at the start, seconds.
 static const float OUT_OF_BOUNDS_SECONDS = 10.0f;
 static const uint32_t WARNING_ARGB = 0xFFFF5A36;
+// The gun: how fast a shell leaves it, metres a second, and how fast it falls; how long a shell flies, and how long
+// the gun takes to load, seconds; how far round where a shell bursts things break, metres, and how hard their
+// pieces are thrown on along its way, metres a second; and how far out the gunner's mark is laid.
+static const float SHELL_SPEED = 260.0f;
+static const float SHELL_FALL = 9.81f;
+static const float SHELL_SECONDS = 6.0f;
+static const float RELOAD_SECONDS = 1.6f;
+static const float BLAST_REACH = 2.0f;
+static const float BLAST_PUSH = 5.0f;
+static const float MARK_METRES = 150.0f;
+// Running into things: the least speed that breaks them, metres a second, how far round the place they break, and
+// how high on the hull it is looked for.
+static const float RAM_SPEED = 0.5f;
+static const float RAM_REACH = 1.3f;
+static const float RAM_HEIGHT = 1.0f;
 // How high over the start the checks' views down look from, metres.
 static const float CHECK_HEIGHT = 420.0f;
 static const char SCENE_PATH[] = "game:/scene.bin";
@@ -117,6 +137,8 @@ typedef struct {
 	float look_x;
 	float look_y;
 	float rise;
+	// The right trigger alone, 0 to 1: the gun.
+	float fire;
 	uint16_t down;
 	uint16_t pressed;
 } Pad;
@@ -128,12 +150,22 @@ typedef struct {
 	uint64_t frame_us;
 	uint64_t longest_us;
 	uint64_t select_us;
+	// The tank, the shells and the wreckage; and handing the frame's draws to the GPU.
+	uint64_t step_us;
+	uint64_t draw_us;
 	uint32_t pieces;
 	uint32_t things;
 	uint32_t draws;
 	uint32_t triangles;
 	uint32_t missed_before;
 } Run;
+
+typedef struct {
+	bool live;
+	Vec3 at;
+	Vec3 velocity;
+	float age;
+} Shell;
 
 static WorldPatch patches[WORLD_PATCHES_MAX];
 static uint32_t frame_pixels[MAX_HEIGHT * MAX_WIDTH];
@@ -186,6 +218,7 @@ static Pad read_pad(void)
 		pad.look_x = stick(state.gamepad.thumb_rx);
 		pad.look_y = stick(state.gamepad.thumb_ry);
 		pad.rise = ((float)state.gamepad.right_trigger - (float)state.gamepad.left_trigger) / 255.0f;
+		pad.fire = (float)state.gamepad.right_trigger / 255.0f;
 	}
 	pad.pressed = (uint16_t)(pad.down & ~before);
 	before = pad.down;
@@ -291,19 +324,20 @@ static void draw_warning(uint32_t width, uint32_t height, float left)
 
 // The text over the picture: what the radii are set to and what the frame cost, then the controls.
 static void draw_text(const Player *player, const Tank *tank, uint32_t height, float frames_per_second, SceneCount shown,
-	uint32_t land_triangles)
+	uint32_t land_triangles, uint32_t broken)
 {
 	char line[TEXT_MAX];
-	(void)snprintf(line, sizeof line, "Near radius %.0f m   Blend %.0f m   %.0f fps   %u things in %u draws   %u triangles",
+	(void)snprintf(line, sizeof line,
+		"Near radius %.0f m   Blend %.0f m   %.0f fps   %u things in %u draws   %u triangles   %u pieces broken",
 		(double)player->near_radius, (double)player->blend, (double)frames_per_second, (unsigned)shown.things,
-		(unsigned)shown.draws, (unsigned)(shown.triangles + land_triangles));
+		(unsigned)shown.draws, (unsigned)(shown.triangles + land_triangles), (unsigned)broken);
 	draw_line(40, 30, 1, line);
 	if (player->flying) {
 		draw_line(40, (int32_t)height - 74, 1,
 			"Flying.  Left stick: move (click for speed)   Right stick: look   Triggers: rise and sink   Y: back to the tank");
 	} else {
 		(void)snprintf(line, sizeof line,
-			"Left stick: drive and steer   Right stick: look, and the turret follows   Y: leave the tank and fly   %.0f km/h",
+			"Left stick: drive and steer   Right stick: look and aim   Right trigger: fire   Y: leave the tank and fly   %.0f km/h",
 			(double)fabsf(tank->speed) * 3.6);
 		draw_line(40, (int32_t)height - 74, 1, line);
 	}
@@ -345,13 +379,209 @@ static void log_run(Run *run)
 	xsdk_present_stats(&stats);
 	if (run->frames) {
 		xsdk_log_write("run: %u frames at %.1f a second, %u of them slow, the longest %.1f ms; a frame drew %u pieces of land,"
-					   " %u things in %u draws and %u triangles; choosing the land took %u us a frame; %u refreshes missed",
+					   " %u things in %u draws and %u triangles; choosing the land took %u us a frame, the tank and the wreckage"
+					   " %u us and handing over its draws %u us; %u refreshes missed",
 			(unsigned)run->frames, 1e6 * (double)run->frames / (double)run->frame_us, (unsigned)run->slow_frames,
 			(double)run->longest_us / 1000.0, (unsigned)(run->pieces / run->frames), (unsigned)(run->things / run->frames),
 			(unsigned)(run->draws / run->frames), (unsigned)(run->triangles / run->frames),
-			(unsigned)(run->select_us / run->frames), (unsigned)(stats.missed - run->missed_before));
+			(unsigned)(run->select_us / run->frames), (unsigned)(run->step_us / run->frames),
+			(unsigned)(run->draw_us / run->frames), (unsigned)(stats.missed - run->missed_before));
 	}
 	*run = (Run){ .missed_before = stats.missed };
+}
+
+// The ground's height for the wreckage, which knows nothing of the world's own types.
+static float land_height(void *context, float x, float z)
+{
+	return world_height((const World *)context, x, z);
+}
+
+// A shell's frame of flight: it falls as it goes, and bursts on the first piece of a building or the first ground in
+// its way, breaking what stands within reach of there. Returns how many pieces it broke.
+static uint32_t shell_fly(Shell *shell, Wreck *wreck, const World *world, float seconds)
+{
+	const Vec3 from = shell->at;
+	shell->velocity.y -= SHELL_FALL * seconds;
+	const Vec3 step = vec3_scale(shell->velocity, seconds);
+	shell->age += seconds;
+	float along = 1.0f;
+	uint32_t piece = 0;
+	bool burst = wreck_meets(wreck, from, vec3_add(from, step), &along, &piece);
+	if (!burst)
+		along = 1.0f;
+	// The land, looked for a few places along the way: a shell covers some metres a frame.
+	for (uint32_t i = 1; i <= 4; i++) {
+		const float t = along * (float)i / 4.0f;
+		const Vec3 p = vec3_add(from, vec3_scale(step, t));
+		if (p.y < world_height(world, p.x, p.z)) {
+			along = t;
+			burst = true;
+			break;
+		}
+	}
+	shell->at = vec3_add(from, vec3_scale(step, along));
+	if (!burst) {
+		shell->live = shell->age < SHELL_SECONDS;
+		return 0;
+	}
+	shell->live = false;
+	const float speed = vec3_length(shell->velocity);
+	return wreck_blast(wreck, shell->at, BLAST_REACH, vec3_scale(shell->velocity, speed > 1.0f ? BLAST_PUSH / speed : 0.0f));
+}
+
+// What the tank runs into breaks, and slows it: looked for ahead of each front corner and its middle, or behind
+// them when it backs. Returns how many pieces broke.
+static uint32_t ram(Tank *tank, const Scene *scene, Wreck *wreck)
+{
+	if (fabsf(tank->speed) < RAM_SPEED)
+		return 0;
+	const PackTank *const parts = &scene->header->tank;
+	const float way = tank->speed > 0.0f ? 1.0f : -1.0f;
+	const Vec3 ahead = vec3(cosf(tank->yaw) * way, 0.0f, sinf(tank->yaw) * way);
+	const Vec3 side = vec3(-sinf(tank->yaw), 0.0f, cosf(tank->yaw));
+	uint32_t broke = 0;
+	for (int32_t k = -1; k <= 1; k++) {
+		const Vec3 from = vec3_add(vec3_add(tank->at, vec3_scale(side, (float)k * parts->half_width * 0.85f)),
+			vec3(0.0f, RAM_HEIGHT, 0.0f));
+		const Vec3 to = vec3_add(from, vec3_scale(ahead, parts->half_length + 0.6f));
+		float along = 1.0f;
+		uint32_t piece = 0;
+		if (!wreck_meets(wreck, from, to, &along, &piece))
+			continue;
+		const Vec3 at = vec3_add(from, vec3_scale(vec3_sub(to, from), along));
+		broke += wreck_blast(wreck, at, RAM_REACH, vec3_scale(ahead, fabsf(tank->speed) * 0.6f));
+		tank->speed *= 0.6f;
+	}
+	return broke;
+}
+
+// The wreckage and the shells in flight, drawn.
+static SceneCount draw_wreckage(Scene *scene, const WorldFrustum *frustum, const Wreck *wreck, const Shell *shells)
+{
+	static SceneShard shards[WRECK_BODIES];
+	const PackHeader *const header = scene->header;
+	uint32_t count = 0;
+	for (uint32_t i = 0; i < WRECK_BODIES; i++) {
+		const WreckBody *const body = &wreck->bodies[i];
+		if (body->state == WRECK_FREE)
+			continue;
+		SceneShard *const shard = &shards[count++];
+		shard->mesh = header->shards[body->shard % PACK_SHARDS];
+		shard->material = body->material;
+		memcpy(shard->tint, body->tint, sizeof shard->tint);
+		// A shard is a unit across: its rows are the body's axes, each as long as the body is along it.
+		const float at[3] = { body->at.x, body->at.y, body->at.z };
+		const float size[3] = { body->half.x * 2.0f, body->half.y * 2.0f, body->half.z * 2.0f };
+		for (uint32_t k = 0; k < 3; k++) {
+			const float axis[3] = { body->axes[k].x, body->axes[k].y, body->axes[k].z };
+			for (uint32_t r = 0; r < 3; r++)
+				shard->rows[r][k] = axis[r] * size[k];
+		}
+		for (uint32_t r = 0; r < 3; r++)
+			shard->rows[r][3] = at[r];
+	}
+	SceneCount drawn = scene_draw_shards(scene, frustum, shards, count);
+	for (uint32_t i = 0; i < SHELLS; i++) {
+		if (!shells[i].live)
+			continue;
+		// The shell's own x is the way it flies.
+		const Vec3 x = vec3_normalize(shells[i].velocity);
+		Vec3 z = vec3_cross(x, vec3(0.0f, 1.0f, 0.0f));
+		z = vec3_length(z) > 0.001f ? vec3_normalize(z) : vec3(0.0f, 0.0f, 1.0f);
+		const Vec3 y = vec3_cross(z, x);
+		const float rows[3][4] = {
+			{ x.x, y.x, z.x, shells[i].at.x },
+			{ x.y, y.y, z.y, shells[i].at.y },
+			{ x.z, y.z, z.z, shells[i].at.z },
+		};
+		const SceneCount shell = scene_draw_mesh(scene, header->shell, rows, 0.0f);
+		drawn.things += shell.things;
+		drawn.draws += shell.draws;
+		drawn.triangles += shell.triangles;
+	}
+	return drawn;
+}
+
+// The gunner's mark: a cross on the screen where the gun points, some way out; another colour while the gun loads.
+static void draw_mark(const GroundView *view, const Tank *tank, const Scene *scene, uint32_t width, uint32_t height,
+	bool loaded)
+{
+	Vec3 muzzle;
+	Vec3 along;
+	tank_muzzle(tank, scene, &muzzle, &along);
+	const Vec3 p = vec3_add(muzzle, vec3_scale(along, MARK_METRES));
+	const float *const m = view->clip.m;
+	const float w = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15];
+	if (w < 0.1f)
+		return;
+	const float x = (m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]) / w;
+	const float y = (m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]) / w;
+	if (x < -1.0f || x > 1.0f || y < -1.0f || y > 1.0f)
+		return;
+	static const char mark[] = "+";
+	uint32_t wide = 0;
+	uint32_t high = 0;
+	xsdk_text_measure(mark, 3, &wide, &high);
+	const int32_t left = (int32_t)((x * 0.5f + 0.5f) * (float)width) - (int32_t)wide / 2;
+	const int32_t top = (int32_t)((0.5f - y * 0.5f) * (float)height) - (int32_t)high / 2;
+	xsdk_text_draw(left + 2, top + 2, 3, TEXT_SHADOW_ARGB, mark);
+	xsdk_text_draw(left, top, 3, loaded ? TEXT_ARGB : WARNING_ARGB, mark);
+}
+
+// A building brought down where nobody sees it: on a second set of books, every wall the pack's first small
+// building stands on is blasted, and the clock is run half a minute. All of it must go, and its wreckage must
+// come to rest, on the ground.
+static void check_collapse(const Scene *scene, const World *world)
+{
+	static Wreck trial;
+	const PackHeader *const header = scene->header;
+	if (!wreck_create(&trial, scene->pieces, header->piece_count, scene->meshes, header->mesh_count, land_height,
+			(void *)world, WORLD_SIZE * 0.5f, WORLD_SIZE * 0.5f)) {
+		check("app: there is memory to try a building's fall", false);
+		return;
+	}
+	uint32_t chosen = PACK_NONE;
+	for (uint32_t b = 0; b < trial.building_count && chosen == PACK_NONE; b++)
+		if (trial.buildings[b].footing >= 4 && trial.buildings[b].piece_count <= 600)
+			chosen = b;
+	if (chosen == PACK_NONE) {
+		check("app: the pack has a small building to try a fall on", false);
+		wreck_free(&trial);
+		return;
+	}
+	const WreckBuilding *const building = &trial.buildings[chosen];
+	const uint32_t whole = wreck_standing(&trial, chosen);
+	uint32_t blasts = 0;
+	for (uint32_t i = 0; i < building->piece_count; i++) {
+		const PackPiece *const piece = &scene->pieces[building->first_piece + i];
+		if (piece->kind != PACK_WALL || piece->under != PACK_NONE || !piece->run_count ||
+			trial.state[building->first_piece + i] == WRECK_GONE)
+			continue;
+		const Vec3 middle = vec3((piece->low[0] + piece->high[0]) * 0.5f, (piece->low[1] + piece->high[1]) * 0.5f,
+			(piece->low[2] + piece->high[2]) * 0.5f);
+		blasts += wreck_blast(&trial, middle, 0.3f, vec3(0.0f, 0.0f, 0.0f)) != 0;
+	}
+	for (uint32_t step = 0; step < 900; step++)
+		wreck_step(&trial, 1.0f / 30.0f);
+	const uint32_t left = wreck_standing(&trial, chosen);
+	const uint32_t flying = wreck_flying(&trial);
+	bool on_ground = true;
+	uint32_t lying = 0;
+	for (uint32_t i = 0; i < WRECK_BODIES; i++) {
+		const WreckBody *const body = &trial.bodies[i];
+		if (body->state == WRECK_FREE)
+			continue;
+		lying++;
+		on_ground = on_ground && body->at.y > world_height(world, body->at.x, body->at.z) - 0.05f &&
+			body->at.y < world_height(world, body->at.x, body->at.z) + 8.0f;
+	}
+	xsdk_log_write("app: a trial on a building of %u pieces: %u blasts at what it stands on left %u standing, %u shards "
+				   "lying and %u still in flight",
+		(unsigned)whole, (unsigned)blasts, (unsigned)left, (unsigned)lying, (unsigned)flying);
+	check("app: a building with the walls it stands on blasted away comes down whole, and its wreckage comes to rest on "
+		  "the ground",
+		whole > 0 && blasts > 0 && left == 0 && lying > 0 && flying == 0 && on_ground);
+	wreck_free(&trial);
 }
 
 // Each frame: read the controller, move the tank or the eye, choose the land's pieces and each thing's form for where
@@ -380,6 +610,25 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 		!world_inside(header->border, header->border_count, tank.at.x + 2000.0f, tank.at.z));
 	float out_seconds = 0.0f;
 	uint32_t times_put_back = 0;
+	// What breaks: the buildings' pieces, and what the gun and the hull do to them.
+	static Wreck wreck;
+	static Shell shells[SHELLS];
+	memset(shells, 0, sizeof shells);
+	check("app: the buildings' pieces name each other soundly",
+		wreck_sound(scene->pieces, header->piece_count, scene->meshes, header->mesh_count));
+	const bool breaking = wreck_create(&wreck, scene->pieces, header->piece_count, scene->meshes, header->mesh_count,
+		land_height, (void *)world, WORLD_SIZE * 0.5f, WORLD_SIZE * 0.5f);
+	check("app: there is memory for the buildings to break", breaking);
+	if (!breaking)
+		return;
+	xsdk_log_write("app: %u buildings come apart, in %u pieces", (unsigned)wreck.building_count,
+		(unsigned)header->piece_count);
+	check_collapse(scene, world);
+	float reload = 0.0f;
+	uint32_t fired = 0;
+	uint32_t rammed = 0;
+	uint32_t judged_frames = 0;
+	uint32_t judged_slow = 0;
 	check_selection(world, &player, player.eye, aspect);
 	Run all = { 0 };
 	Run lately = { 0 };
@@ -402,6 +651,7 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 		const bool checking = frame >= 1 && frame <= CHECK_VIEWS;
 		const bool playing = frame > CHECK_VIEWS + 1 && !guide_open;
 		const float seconds = clampf((float)frame_us / 1e6f, 0.001f, 0.1f);
+		const uint64_t step_start = now_us();
 		if (playing) {
 			tune(&player, &pad);
 			if (pad.pressed & INPUT_GAMEPAD_Y) {
@@ -425,6 +675,36 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 				orders.aim_pitch = player.pitch;
 			}
 			tank_move(&tank, scene, world, &orders, seconds);
+			// The gun: the right trigger fires it once it has loaded.
+			reload = reload > seconds ? reload - seconds : 0.0f;
+			if (!player.flying && pad.fire > 0.5f && reload <= 0.0f) {
+				for (uint32_t i = 0; i < SHELLS; i++) {
+					if (shells[i].live)
+						continue;
+					Vec3 along;
+					tank_muzzle(&tank, scene, &shells[i].at, &along);
+					shells[i].velocity = vec3_scale(along, SHELL_SPEED);
+					shells[i].age = 0.0f;
+					shells[i].live = true;
+					tank_fire(&tank);
+					reload = RELOAD_SECONDS;
+					fired++;
+					break;
+				}
+			}
+			for (uint32_t i = 0; i < SHELLS; i++)
+				if (shells[i].live)
+					(void)shell_fly(&shells[i], &wreck, world, seconds);
+			rammed += ram(&tank, scene, &wreck);
+			// What has lost its hold falls, the wreckage moves, and what went this frame leaves the picture.
+			wreck_step(&wreck, seconds);
+			{
+				const uint32_t *gone_pieces = NULL;
+				const uint32_t *gone_meshes = NULL;
+				const uint32_t gone = wreck_taken(&wreck, &gone_pieces, &gone_meshes);
+				for (uint32_t i = 0; i < gone; i++)
+					scene_take(scene, gone_pieces[i], gone_meshes[i]);
+			}
 			// The border: whoever is past it, the tank or the eye that flies, has ten seconds to come back.
 			const Vec3 at = player.flying ? player.eye : tank.at;
 			const bool inside = world_inside(header->border, header->border_count, at.x, at.z);
@@ -441,6 +721,8 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 				}
 			}
 		}
+
+		const uint64_t step_us = now_us() - step_start;
 
 		Vec3 eye = player.flying ? player.eye : tank_eye(&tank, scene, world, player.yaw, player.pitch);
 		float yaw = player.yaw;
@@ -476,6 +758,7 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 		xsdk_gpu_set_target(width, height);
 		uint32_t land_triangles = 0;
 		SceneCount drawn = { 0 };
+		const uint64_t draw_start = now_us();
 		if (frame > 0) {
 			if (!checking)
 				ground_draw_sky(ground, &view, &land_look);
@@ -487,12 +770,21 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 				drawn.draws += tank_drawn.draws;
 				drawn.triangles += tank_drawn.triangles;
 			}
+			{
+				const SceneCount wreckage = draw_wreckage(scene, &frustum, &wreck, shells);
+				drawn.things += wreckage.things;
+				drawn.draws += wreckage.draws;
+				drawn.triangles += wreckage.triangles;
+			}
 			scene_end(scene);
 		}
 		if (out_seconds > 0.0f && !checking)
 			draw_warning(width, height, OUT_OF_BOUNDS_SECONDS - out_seconds);
+		if (!player.flying && !checking && frame > CHECK_VIEWS)
+			draw_mark(&view, &tank, scene, width, height, reload <= 0.0f);
 		if (player.text && !checking && frame > 0)
-			draw_text(&player, &tank, height, frames_per_second, shown, shown_land);
+			draw_text(&player, &tank, height, frames_per_second, shown, shown_land, scene->taken);
+		const uint64_t draw_us = now_us() - draw_start;
 		// The resolve copies eDRAM into the front buffer, then clears eDRAM for the next frame: to the checks' own
 		// colour before a frame of theirs, which draws no sky.
 		xsdk_gpu_resolve(address, width, height, frame < CHECK_VIEWS ? CHECK_CLEAR_ARGB : ground_horizon_argb);
@@ -508,10 +800,17 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 				runs[i]->frame_us += frame_us;
 				runs[i]->longest_us = frame_us > runs[i]->longest_us ? frame_us : runs[i]->longest_us;
 				runs[i]->select_us += select_us;
+				runs[i]->step_us += step_us;
+				runs[i]->draw_us += draw_us;
 				runs[i]->pieces += pieces;
 				runs[i]->things += drawn.things;
 				runs[i]->draws += drawn.draws;
 				runs[i]->triangles += drawn.triangles + land_triangles;
+			}
+			// The speed is judged at the radii the app starts with: turned up, they are the player's to pay for.
+			if (player.near_radius == NEAR_RADIUS && player.blend == BLEND) {
+				judged_frames++;
+				judged_slow += frame_us > SLOW_FRAME_US;
 			}
 			window_us += frame_us;
 			// The text's numbers change twice a second, not every frame, so they can be read.
@@ -534,13 +833,23 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 	}
 	log_run(&lately);
 	xsdk_log_write("app: put back from past the border %u times", (unsigned)times_put_back);
-	if (all.frames >= 600) {
+	xsdk_log_write("app: the gun fired %u shells; %u pieces of buildings were broken, %u of them by the tank's hull, and "
+				   "%u more fell for want of anything to hold them; %u pieces were taken from the picture",
+		(unsigned)fired, (unsigned)wreck.blasted, (unsigned)rammed, (unsigned)wreck.fallen, (unsigned)scene->taken);
+	check("app: every piece that broke or fell was taken from the picture", scene->taken == wreck.blasted + wreck.fallen);
+	if (all.frames)
 		xsdk_log_write("app: in all %u frames at %.1f a second, %u of them slow", (unsigned)all.frames,
 			1e6 * (double)all.frames / (double)all.frame_us, (unsigned)all.slow_frames);
-		check("app: fewer than one frame in fifty missed its refresh", all.slow_frames * 50 < all.frames);
+	if (judged_frames >= 600) {
+		xsdk_log_write("app: at the radii it starts with, %u frames, %u of them slow", (unsigned)judged_frames,
+			(unsigned)judged_slow);
+		check("app: at the radii it starts with, fewer than one frame in fifty missed its refresh",
+			judged_slow * 50 < judged_frames);
 	} else {
-		xsdk_log_write("app: %u frames is too short a run to judge its speed by", (unsigned)all.frames);
+		xsdk_log_write("app: %u frames at the radii it starts with is too short a run to judge its speed by",
+			(unsigned)judged_frames);
 	}
+	wreck_free(&wreck);
 }
 
 int main(void)

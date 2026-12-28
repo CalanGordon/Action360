@@ -145,7 +145,7 @@ jobs:
           set -euo pipefail
           # The world and its two radii are plain C, so this machine checks them before the console has to
           # (tests/host_test.c): every part of the map drawn once, and the levels of detail meeting in step.
-          cc -std=gnu17 -O2 -Wall -Wextra -Werror tests/host_test.c src/world.c -lm -o "$RUNNER_TEMP/host_test"
+          cc -std=gnu17 -O2 -Wall -Wextra -Werror tests/host_test.c src/world.c src/wreck.c -lm -o "$RUNNER_TEMP/host_test"
           "$RUNNER_TEMP/host_test"
 
       - name: Look for the textures and models in the cache
@@ -230,7 +230,7 @@ jobs:
           cc -std=gnu17 -O2 -w -Ithird_party/stb -c tools/stb_impl.c -o "$obj/stb_impl.o"
           cc -std=gnu17 -O2 -fopenmp -Wall -Wextra -isystem third_party/stb -I"$src/src" \
             tools/bake.c tools/bake_base.c tools/bake_mesh.c tools/bake_gltf.c tools/bake_light.c tools/bake_city.c tools/bake_survey.c \
-            tools/bake_house.c tools/bake_tank.c tools/bake_preview.c tools/json.c src/world.c \
+            tools/bake_house.c tools/bake_tank.c tools/bake_wreck.c tools/bake_preview.c tools/json.c src/world.c \
             "$obj"/*.o -lstdc++ -lm -o "$RUNNER_TEMP/bake"
           mkdir -p baked previews
           gzip -dc tools/map/osm.json.gz > "$RUNNER_TEMP/osm.json"

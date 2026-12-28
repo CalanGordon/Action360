@@ -282,6 +282,9 @@ static void draw_mesh(const Mesh *mesh, const float rows[3][4], const float obje
 	}
 	for (uint32_t p = 0; p < mesh->part_count; p++) {
 		const Part *const part = &mesh->parts[p];
+		// The inside of a building shows only once it is broken open.
+		if (part->inner)
+			continue;
 		const PackMaterial *const material = &materials[part->material].record;
 		Look look;
 		look.picture = &textures[material->colour].picture;

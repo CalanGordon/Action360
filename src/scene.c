@@ -30,7 +30,8 @@ enum {
 
 _Static_assert(OBJECT_VERT_PUSH_REGISTERS == DRAW_VERTEX_REGISTER + DRAW_VERTEX_REGISTERS, "object.vert takes a mat4 and four vec4");
 _Static_assert(OBJECT_FRAG_PUSH_REGISTERS == SCENE_LIGHT_REGISTERS + DRAW_PIXEL_REGISTERS, "object.frag takes the light and four vec4");
-_Static_assert(sizeof(PackHeader) % 4 == 0 && sizeof(PackObject) == 88 && sizeof(PackPart) == 40, "the pack is 32-bit words");
+_Static_assert(sizeof(PackHeader) % 4 == 0 && sizeof(PackObject) == 88 && sizeof(PackPart) == 44 && sizeof(PackMesh) == 32 &&
+	sizeof(PackPiece) == 84 && sizeof(PackRun) == 8, "the pack is 32-bit words");
 
 // The look, all of it to be tuned on the console: light as red, green and blue, before the screen's curve.
 static const float SUNLIGHT[3] = { 3.0f, 2.75f, 2.4f };
@@ -53,6 +54,8 @@ static const float WIND_RATE = 0.35f;
 // The share of a thing's reach over which it goes, and the most of its reach the near radius may be for it.
 static const float REACH_GOING = 0.15f;
 static const float REACH_NEAR = 0.8f;
+// How far off wreckage is still drawn.
+static const float SHARD_REACH = 280.0f;
 static const float NEVER = 1e9f;
 const uint32_t scene_plain_thing_argb = 0xFFFFFF00;
 static const float PLAIN_THING[3] = { 1.0f, 1.0f, 0.0f };
@@ -301,6 +304,8 @@ bool scene_load(Scene *scene, const char *path)
 		!within(header->parts_at, header->part_count, sizeof(PackPart), bytes) ||
 		!within(header->meshes_at, header->mesh_count, sizeof(PackMesh), bytes) ||
 		!within(header->objects_at, header->object_count, sizeof(PackObject), bytes) ||
+		!within(header->pieces_at, header->piece_count, sizeof(PackPiece), bytes) ||
+		!within(header->runs_at, header->run_count, sizeof(PackRun), bytes) || header->shell >= header->mesh_count ||
 		header->ground_far >= header->texture_count || header->ground_near >= header->texture_count ||
 		header->ground_kinds >= header->texture_count || header->ground_grain >= header->texture_count ||
 		header->ground_lean >= header->texture_count || header->sky >= header->texture_count ||
@@ -312,6 +317,42 @@ bool scene_load(Scene *scene, const char *path)
 	scene->parts = (const PackPart *)(pack + header->parts_at);
 	scene->meshes = (const PackMesh *)(pack + header->meshes_at);
 	scene->objects = (const PackObject *)(pack + header->objects_at);
+	scene->pieces = (const PackPiece *)(pack + header->pieces_at);
+	scene->runs = (const PackRun *)(pack + header->runs_at);
+	// What comes apart: each mesh's pieces and each piece's runs are the pack's own, and a run is whole words of
+	// indices, since taking a piece away writes words.
+	for (uint32_t m = 0; m < header->mesh_count; m++) {
+		const PackMesh *const mesh = &scene->meshes[m];
+		if (mesh->first_piece > header->piece_count || mesh->piece_count > header->piece_count - mesh->first_piece) {
+			xsdk_log_write("scene: mesh %u names pieces the pack hasn't", (unsigned)m);
+			return false;
+		}
+	}
+	for (uint32_t i = 0; i < header->piece_count; i++) {
+		const PackPiece *const piece = &scene->pieces[i];
+		bool sound = piece->first_run <= header->run_count && piece->run_count <= header->run_count - piece->first_run &&
+			piece->material < header->material_count;
+		for (uint32_t r = 0; sound && r < piece->run_count; r++) {
+			const PackRun *const run = &scene->runs[piece->first_run + r];
+			sound = run->first_index % 2 == 0 && run->index_count % 2 == 0 && run->first_index <= header->index_count &&
+				run->index_count <= header->index_count - run->first_index;
+		}
+		if (!sound) {
+			xsdk_log_write("scene: piece %u names triangles the pack hasn't", (unsigned)i);
+			return false;
+		}
+	}
+	for (uint32_t i = 0; i < PACK_SHARDS; i++) {
+		if (header->shards[i] >= header->mesh_count) {
+			xsdk_log_write("scene: shard %u isn't a mesh of the pack", (unsigned)i);
+			return false;
+		}
+	}
+	scene->hurt = calloc(header->mesh_count ? header->mesh_count : 1, 1);
+	if (!scene->hurt) {
+		xsdk_log_write("scene: no memory for %u meshes", (unsigned)header->mesh_count);
+		return false;
+	}
 	for (uint32_t m = 0; m < header->material_count; m++) {
 		const PackMaterial *const material = &scene->materials[m];
 		if (material->colour >= header->texture_count ||
@@ -359,18 +400,21 @@ bool scene_load(Scene *scene, const char *path)
 	scene_winding(scene, false);
 	// The tables stay; the rest of the pack is on the GPU now. They come before everything else in it.
 	uint32_t tables_end = header->objects_at + header->object_count * (uint32_t)sizeof(PackObject);
-	const uint32_t ends[4] = {
+	const uint32_t ends[6] = {
 		header->textures_at + header->texture_count * (uint32_t)sizeof(PackTexture),
 		header->materials_at + header->material_count * (uint32_t)sizeof(PackMaterial),
 		header->parts_at + header->part_count * (uint32_t)sizeof(PackPart),
 		header->meshes_at + header->mesh_count * (uint32_t)sizeof(PackMesh),
+		header->pieces_at + header->piece_count * (uint32_t)sizeof(PackPiece),
+		header->runs_at + header->run_count * (uint32_t)sizeof(PackRun),
 	};
-	for (uint32_t i = 0; i < 4; i++)
+	for (uint32_t i = 0; i < 6; i++)
 		tables_end = ends[i] > tables_end ? ends[i] : tables_end;
-	xsdk_log_write("scene: %u things of %u meshes in %u parts, %u materials, %u vertices, %u indices; %u parts to draw",
+	xsdk_log_write("scene: %u things of %u meshes in %u parts, %u materials, %u vertices, %u indices; %u parts to draw; "
+		"%u pieces that come away, in %u runs",
 		(unsigned)header->object_count, (unsigned)header->mesh_count, (unsigned)header->part_count,
 		(unsigned)header->material_count, (unsigned)header->vertex_count, (unsigned)header->index_count,
-		(unsigned)scene->item_count);
+		(unsigned)scene->item_count, (unsigned)header->piece_count, (unsigned)header->run_count);
 	uint8_t *const kept = realloc(pack, tables_end);
 	if (kept && kept != pack) {
 		scene->tables = kept;
@@ -379,6 +423,8 @@ bool scene_load(Scene *scene, const char *path)
 		scene->parts = (const PackPart *)(kept + scene->header->parts_at);
 		scene->meshes = (const PackMesh *)(kept + scene->header->meshes_at);
 		scene->objects = (const PackObject *)(kept + scene->header->objects_at);
+		scene->pieces = (const PackPiece *)(kept + scene->header->pieces_at);
+		scene->runs = (const PackRun *)(kept + scene->header->runs_at);
 	}
 	return true;
 }
@@ -396,6 +442,7 @@ void scene_free(Scene *scene)
 	xsdk_shader_free(&scene->vertex);
 	free(scene->textures);
 	free(scene->forms);
+	free(scene->hurt);
 	free(scene->fades);
 	free(scene->items);
 	free(scene->tables);
@@ -640,12 +687,18 @@ SceneCount scene_draw(Scene *scene, const WorldFrustum *frustum)
 			continue;
 		const PackObject *const object = &scene->objects[item->object];
 		const PackPart *const part = &scene->parts[item->part];
+		// A building's inside shows once something of it has gone; and it is then in its near form wherever the eye is,
+		// as the triangles taken from it are that form's.
+		const bool hurt = scene->hurt[object->mesh] != 0;
+		if ((part->flags & PACK_INNER) && !hurt)
+			continue;
 		if (part->material != bound) {
 			bound = part->material;
 			bind_material(scene, &scene->materials[bound]);
 		}
-		count.triangles += draw_part(scene, part, object->rows, object->tint, form, scene->fades[item->object * 2],
-			scene->fades[item->object * 2 + 1], 0.0f, false, PLAIN_THING, &count.draws);
+		count.triangles += draw_part(scene, part, object->rows, object->tint, hurt ? FORM_NEAR : form,
+			hurt ? NEVER : scene->fades[item->object * 2], hurt ? 0.0f : scene->fades[item->object * 2 + 1], 0.0f, false,
+			PLAIN_THING, &count.draws);
 	}
 	return count;
 }
@@ -671,6 +724,66 @@ SceneCount scene_draw_mesh(Scene *scene, uint32_t mesh_index, const float rows[3
 		const PackPart *const part = &scene->parts[mesh->first_part + p];
 		bind_material(scene, &scene->materials[part->material]);
 		count.triangles += draw_part(scene, part, rows, white, form, from, scale, run, true, PLAIN_THING, &count.draws);
+	}
+	return count;
+}
+
+void scene_take(Scene *scene, uint32_t piece, uint32_t mesh)
+{
+	if (piece >= scene->header->piece_count || mesh >= scene->header->mesh_count)
+		return;
+	const PackPiece *const record = &scene->pieces[piece];
+	for (uint32_t r = 0; r < record->run_count; r++) {
+		// A run is whole words of indices: all nothing, they are triangles of no size, which draw nothing.
+		const PackRun *const run = &scene->runs[record->first_run + r];
+		volatile uint32_t *const words = scene->indices + run->first_index / 2;
+		const uint32_t count = run->index_count / 2;
+		for (uint32_t w = 0; w < count; w++)
+			words[w] = 0;
+		xsdk_gpu_invalidate(xsdk_gpu_address(scene->indices) + run->first_index * 2, count * 4);
+	}
+	scene->hurt[mesh] = 1;
+	scene->taken++;
+}
+
+SceneCount scene_draw_shards(Scene *scene, const WorldFrustum *frustum, const SceneShard *shards, uint32_t shard_count)
+{
+	SceneCount count = { 0 };
+	static const float white[3] = { 1.0f, 1.0f, 1.0f };
+	uint32_t bound = PACK_NONE;
+	for (uint32_t i = 0; i < shard_count; i++) {
+		const SceneShard *const shard = &shards[i];
+		if (shard->mesh >= scene->header->mesh_count || shard->material >= scene->header->material_count)
+			continue;
+		const PackMesh *const mesh = &scene->meshes[shard->mesh];
+		// The ball round it: a shard is a unit across, and its rows make it the size of what broke.
+		float size = 0.0f;
+		for (uint32_t k = 0; k < 3; k++) {
+			const float along = sqrtf(shard->rows[0][k] * shard->rows[0][k] + shard->rows[1][k] * shard->rows[1][k] +
+				shard->rows[2][k] * shard->rows[2][k]);
+			size = along > size ? along : size;
+		}
+		const float centre[3] = { shard->rows[0][3], shard->rows[1][3], shard->rows[2][3] };
+		float from;
+		float scale;
+		const uint8_t form = choose(scene, frustum, centre, size, 0, SHARD_REACH, &from, &scale);
+		if (!form)
+			continue;
+		if (!count.things)
+			bind(scene);
+		count.things++;
+		if (shard->material != bound) {
+			bound = shard->material;
+			bind_material(scene, &scene->materials[bound]);
+		}
+		for (uint32_t p = 0; p < mesh->part_count; p++) {
+			// In what broke's own material and colour, not the shard's.
+			PackPart part = scene->parts[mesh->first_part + p];
+			part.material = shard->material;
+			memcpy(part.tint, shard->tint, sizeof part.tint);
+			count.triangles += draw_part(scene, &part, shard->rows, white, form, from, scale, 0.0f, false, PLAIN_THING,
+				&count.draws);
+		}
 	}
 	return count;
 }

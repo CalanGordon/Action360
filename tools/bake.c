@@ -135,6 +135,8 @@ static void write_pack(const char *folder, PackHeader *header, const uint16_t *s
 	PackMesh *const mesh_records = need((mesh_count ? mesh_count : 1) * sizeof mesh_records[0]);
 	uint32_t vertex_total = 0;
 	uint32_t index_total = 0;
+	uint32_t piece_total = 0;
+	uint32_t run_total = 0;
 	for (uint32_t m = 0; m < mesh_count; m++) {
 		const Mesh *const mesh = meshes[m];
 		mesh_records[m].first_part = piece_count;
@@ -156,6 +158,7 @@ static void write_pack(const char *folder, PackHeader *header, const uint16_t *s
 				piece->count = part->index_count - first < step ? part->index_count - first : step;
 				piece->whole = fits;
 				piece->record.material = part->material;
+				piece->record.flags = part->inner ? PACK_INNER : 0;
 				memcpy(piece->record.tint, part->tint, sizeof part->tint);
 				if (!fits)
 					printf("bake: %s has a part of %u indices, which goes in pieces\n", mesh->name,
@@ -163,6 +166,10 @@ static void write_pack(const char *folder, PackHeader *header, const uint16_t *s
 			}
 		}
 		mesh_records[m].part_count = piece_count - mesh_records[m].first_part;
+		mesh_records[m].first_piece = piece_total;
+		mesh_records[m].piece_count = mesh->piece_count;
+		piece_total += mesh->piece_count;
+		run_total += mesh->run_count;
 	}
 	// How many vertices and indices in all: a piece of a part in pieces has three vertices a triangle at the most.
 	for (uint32_t i = 0; i < piece_count; i++) {
@@ -183,6 +190,11 @@ static void write_pack(const char *folder, PackHeader *header, const uint16_t *s
 	header->meshes_at = (uint32_t)pack_grow(mesh_count * sizeof(PackMesh), 4);
 	header->object_count = object_count;
 	header->objects_at = (uint32_t)pack_grow(object_count * sizeof(PackObject), 4);
+	// The tables the console keeps come before all that goes to its GPU.
+	header->piece_count = piece_total;
+	header->pieces_at = (uint32_t)pack_grow((size_t)piece_total * sizeof(PackPiece), 4);
+	header->run_count = run_total;
+	header->runs_at = (uint32_t)pack_grow((size_t)run_total * sizeof(PackRun), 4);
 	header->vertices_at = (uint32_t)pack_grow((size_t)vertex_total * PACK_VERTEX_BYTES, 16);
 	header->indices_at = (uint32_t)pack_grow((size_t)index_total * 2, 4);
 
@@ -231,6 +243,47 @@ static void write_pack(const char *folder, PackHeader *header, const uint16_t *s
 	}
 	header->vertex_count = vertex_at;
 	header->index_count = index_at;
+	// The buildings' pieces, their runs counted from the pack's first index now that every part's place is known.
+	{
+		uint32_t piece_at = 0;
+		uint32_t run_at = 0;
+		for (uint32_t m = 0; m < mesh_count; m++) {
+			const Mesh *const mesh = meshes[m];
+			uint32_t next_run = 0;
+			for (uint32_t i = 0; i < mesh->piece_count; i++) {
+				const PieceInfo *const info = &mesh->piece_info[i];
+				PackPiece record = { .kind = info->kind, .first_run = run_at, .material = info->material };
+				memcpy(record.low, info->low, sizeof record.low);
+				memcpy(record.high, info->high, sizeof record.high);
+				memcpy(record.out, info->out, sizeof record.out);
+				memcpy(record.tint, info->tint, sizeof record.tint);
+				record.under = info->kind == PACK_SLAB ? info->limit : info->under ? info->under - 1 : PACK_NONE;
+				for (uint32_t k = 0; k < 4; k++)
+					record.links[k] = info->links[k] ? info->links[k] - 1 : PACK_NONE;
+				// The mesh's runs are in the order of its pieces.
+				while (next_run < mesh->run_count && mesh->runs[next_run].piece == i + 1) {
+					const Run *const run = &mesh->runs[next_run++];
+					const Piece *found = NULL;
+					for (uint32_t p = 0; p < mesh_records[m].part_count; p++)
+						if (pieces[mesh_records[m].first_part + p].part == &mesh->parts[run->part])
+							found = &pieces[mesh_records[m].first_part + p];
+					if (!found || !found->whole)
+						fail("%s: a piece's triangles are in a part the pack cut up", mesh->name);
+					const PackRun packed = { .first_index = found->record.first_index + run->first, .index_count = run->count };
+					if (packed.first_index % 2 || packed.index_count % 2)
+						fail("%s: a piece's run isn't whole words", mesh->name);
+					put_words(header->runs_at + (size_t)run_at * sizeof(PackRun), &packed, sizeof packed);
+					run_at++;
+				}
+				record.run_count = run_at - record.first_run;
+				put_words(header->pieces_at + (size_t)piece_at * sizeof(PackPiece), &record, sizeof record);
+				piece_at++;
+			}
+			if (next_run != mesh->run_count)
+				fail("%s: its runs aren't in the order of its pieces", mesh->name);
+		}
+		printf("bake: buildings come apart in %u pieces, drawn in %u runs\n", (unsigned)piece_at, (unsigned)run_at);
+	}
 	for (uint32_t m = 0; m < mesh_count; m++)
 		put_words(header->meshes_at + (size_t)m * sizeof(PackMesh), &mesh_records[m], sizeof(PackMesh));
 	for (uint32_t o = 0; o < object_count; o++)
@@ -288,6 +341,7 @@ int main(int argc, char **argv)
 	memset(&header, 0, sizeof header);
 	city_build(assets, land_at, &header);
 	tank_build(assets, &header);
+	wreck_build(&header);
 	light_gather();
 	light_shade();
 	const Vec3 sun = city_sun();

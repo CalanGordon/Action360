@@ -1,5 +1,5 @@
 // The tank: how it drives over the ground, and its parts' places for a frame's draws. Its meshes and where they sit
-// on one another are the pack's (src/pack.h, tools/bake_tank.c). It runs into nothing yet.
+// on one another are the pack's (src/pack.h, tools/bake_tank.c). What it runs into, and what its gun hits, is src/main.c's.
 #ifndef TANK_H
 #define TANK_H
 
@@ -21,6 +21,8 @@ typedef struct {
 	float gun;
 	// How far each track has run, metres: the left, then the right.
 	float run[2];
+	// How far the gun has slid back in its cradle from a shot, metres.
+	float recoil;
 } Tank;
 
 // What its driver asks of it: -1 to 1 each; and where its gunner looks, a yaw in the world and a pitch.
@@ -33,6 +35,10 @@ typedef struct {
 
 void tank_start(Tank *tank, const Scene *scene, const World *world);
 void tank_move(Tank *tank, const Scene *scene, const World *world, const TankOrders *orders, float seconds);
+// Where the gun's muzzle is, and the way it points.
+void tank_muzzle(const Tank *tank, const Scene *scene, Vec3 *at, Vec3 *along);
+// The gun fires: it slides back in its cradle, and the hull rocks away from the shot.
+void tank_fire(Tank *tank);
 // Tells the scene where the tank's shadow falls from. Before scene_begin.
 void tank_shadow(const Tank *tank, Scene *scene);
 SceneCount tank_draw(const Tank *tank, Scene *scene);

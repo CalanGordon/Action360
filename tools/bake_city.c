@@ -968,6 +968,75 @@ static void roof_triangle(Mesh *mesh, uint32_t material, const float tint[3], Ve
 	part_triangle(part, ia, ib, ic);
 }
 
+// A building that comes apart (src/wreck.h) is made in pieces. Its walls: a bay wide and a band high, a band being a
+// storey. Its roofs and floors: slabs, a block of cells each. Behind them is its inside, which shows once a piece
+// is gone: the walls' backs, the floors, and the underside of the roof.
+#define BAND 3.0f
+enum { BANDS = 28 };
+
+// A column of wall: the pieces of one bay, a band over another. key says which bay of which line of the cells.
+typedef struct {
+	uint32_t key;
+	uint32_t pieces[BANDS];
+	// The slab its lowest piece stands on, where that isn't the ground: a step between two roofs.
+	uint32_t rests;
+} Column;
+
+// While on, wall_quad cuts what it makes into bands, each band's share going to the column's piece for that band.
+static struct {
+	bool on;
+	Column *column;
+	// The height the bands are counted from: the ground at the building's middle.
+	float ground;
+	Vec3 out;
+} banding;
+
+static uint32_t band_of(float y)
+{
+	const float n = floorf((y - banding.ground) / BAND);
+	return n < 0.0f ? 0 : n > (float)(BANDS - 1) ? BANDS - 1 : (uint32_t)n;
+}
+
+// What of a face lies at or over a height, or at or under it: its corners into out, which has room for one more
+// than the face has. Returns how many.
+static uint32_t clip_height(const Vec3 *in, uint32_t count, float height, bool over, Vec3 *out)
+{
+	uint32_t made = 0;
+	for (uint32_t i = 0; i < count; i++) {
+		const Vec3 p = in[i], q = in[(i + 1) % count];
+		const float dp = over ? p.y - height : height - p.y;
+		const float dq = over ? q.y - height : height - q.y;
+		if (dp >= 0.0f)
+			out[made++] = p;
+		if ((dp > 0.0f && dq < 0.0f) || (dp < 0.0f && dq > 0.0f)) {
+			const float t = dp / (dp - dq);
+			out[made++] = vec3(p.x + (q.x - p.x) * t, height, p.z + (q.z - p.z) * t);
+		}
+	}
+	return made;
+}
+
+static Column *column_find(Column *columns, uint32_t count, uint32_t key)
+{
+	for (uint32_t i = 0; i < count; i++)
+		if (columns[i].key == key)
+			return &columns[i];
+	return NULL;
+}
+
+// The column of a key, made if there is none. The columns may move: a pointer to one holds until the next is made.
+static Column *column_of(Column **columns, uint32_t *count, uint32_t key)
+{
+	Column *found = column_find(*columns, *count, key);
+	if (found)
+		return found;
+	*columns = regrow(*columns, (*count + 1) * sizeof (*columns)[0]);
+	found = &(*columns)[(*count)++];
+	memset(found, 0, sizeof *found);
+	found->key = key;
+	return found;
+}
+
 // A piece of wall between two places, each with a foot and a head, its front towards outward.
 static void wall_quad(Mesh *mesh, uint32_t material, const float tint[3], Vec3 a, Vec3 b, float foot_a, float foot_b,
 	float head_a, float head_b, Vec3 outward)
@@ -981,7 +1050,31 @@ static void wall_quad(Mesh *mesh, uint32_t material, const float tint[3], Vec3 a
 		corners[1] = corners[3];
 		corners[3] = kept;
 	}
-	part_face(mesh_part(mesh, material, tint), corners, 4, NULL);
+	if (!banding.on) {
+		part_face(mesh_part(mesh, material, tint), corners, 4, NULL);
+		return;
+	}
+	// A band at a time: what of the face lies between the band's foot and its head. The lowest band takes all that
+	// is under it too, the wall's foot in the ground.
+	const uint32_t first = band_of(fminf(foot_a, foot_b));
+	const uint32_t last = band_of(fmaxf(head_a, head_b) - 0.001f);
+	for (uint32_t n = first; n <= last; n++) {
+		Vec3 over[6], cut[8];
+		uint32_t count = 4;
+		memcpy(over, corners, sizeof corners);
+		if (n > 0)
+			count = clip_height(corners, 4, banding.ground + (float)n * BAND, true, over);
+		memcpy(cut, over, count * sizeof over[0]);
+		if (n < BANDS - 1 && count >= 3)
+			count = clip_height(over, count, banding.ground + (float)(n + 1) * BAND, false, cut);
+		if (count < 3)
+			continue;
+		if (!banding.column->pieces[n])
+			banding.column->pieces[n] = mesh_piece_new(mesh, PACK_WALL, banding.out);
+		mesh_piece = banding.column->pieces[n];
+		part_face(mesh_part(mesh, material, tint), cut, count, NULL);
+	}
+	mesh_piece = 0;
 }
 
 static Vec3 along(Vec3 a, Vec3 b, float t)
@@ -1213,6 +1306,153 @@ static void wall_of(Mesh *mesh, bool plain, Vec3 a, Vec3 b, float foot_a, float 
 	else
 		wall_run(mesh, a, b, foot_a, foot_b, head_a, head_b, outward, tint, outer);
 }
+
+// How many pieces the buildings in full come apart in.
+static uint32_t count_pieces;
+
+// The cells of a building being made, for what is worked out from them in more than one place.
+typedef struct {
+	const Lot *lot;
+	uint32_t nu, nv;
+	float c, u0, v0;
+	const uint8_t *in;
+	const uint32_t *roots;
+	const float *high;
+	const float (*corner)[2];
+	// For a building that comes apart: how many cells a block's side is, how many blocks each way, the ground its
+	// floors are counted from, whether it has floors, and for each roof (by its root) the height its level top
+	// stands at, or less than -1e29 for a roof that isn't level.
+	uint32_t side;
+	uint32_t bu, bv;
+	float ground;
+	bool floors;
+	const float *level;
+} Cells;
+
+// A corner of the cells as a roof has it: where it is, with the ground there in *ground. A level roof stands at its
+// one height; another at the middle of its own cells round the corner, over the ground there.
+static Vec3 cells_corner(const Cells *cells, uint32_t ci, uint32_t cj, uint32_t root, float *ground)
+{
+	float sum = 0.0f, count = 0.0f;
+	for (uint32_t n = 0; n < 4; n++) {
+		const int32_t pi = (int32_t)ci - (int32_t)(n % 2), pj = (int32_t)cj - (int32_t)(n / 2);
+		if (pi < 0 || pj < 0 || pi >= (int32_t)cells->nu || pj >= (int32_t)cells->nv)
+			continue;
+		const size_t p = (size_t)pj * cells->nu + (size_t)pi;
+		if (cells->in[p] && cells->roots[p] == root) {
+			sum += cells->high[p];
+			count += 1.0f;
+		}
+	}
+	float x, z;
+	const float *const at = cells->corner[(size_t)cj * (cells->nu + 1) + ci];
+	lot_world(cells->lot, at[0], at[1], &x, &z);
+	*ground = land_at(x, z);
+	if (cells->level && cells->level[root] > -1e29f)
+		return vec3(x, cells->level[root], z);
+	return vec3(x, *ground + (count > 0.0f ? sum / count : 0.0f), z);
+}
+
+// Whether a cell has a floor at a level: a level is a band's foot, and a floor wants headroom under the roof.
+static bool cell_floor(const Cells *cells, int32_t i, int32_t j, uint32_t level)
+{
+	if (!cells->floors || level >= BANDS || i < 0 || j < 0 || i >= (int32_t)cells->nu || j >= (int32_t)cells->nv)
+		return false;
+	const size_t k = (size_t)j * cells->nu + (size_t)i;
+	return cells->in[k] && cells->high[k] > (float)level * BAND + 1.2f;
+}
+
+// Whether the corners along a block's four sides are where the cells put them, none moved onto an outline or along
+// a run of steps: a block of whole, level cells is then one flat face.
+static bool block_square(const Cells *cells, uint32_t bi, uint32_t bj)
+{
+	const uint32_t i0 = bi * cells->side, j0 = bj * cells->side;
+	if (i0 + cells->side > cells->nu || j0 + cells->side > cells->nv)
+		return false;
+	for (uint32_t n = 0; n <= cells->side; n++) {
+		const uint32_t at[4][2] = { { i0 + n, j0 }, { i0 + n, j0 + cells->side }, { i0, j0 + n }, { i0 + cells->side, j0 + n } };
+		for (uint32_t k = 0; k < 4; k++) {
+			const float *const corner = cells->corner[(size_t)at[k][1] * (cells->nu + 1) + at[k][0]];
+			if (corner[0] != cells->u0 + (float)at[k][0] * cells->c || corner[1] != cells->v0 + (float)at[k][1] * cells->c)
+				return false;
+		}
+	}
+	return true;
+}
+
+// Whether every cell of a block has the floor at a level.
+static bool block_floor(const Cells *cells, uint32_t bi, uint32_t bj, uint32_t level)
+{
+	for (uint32_t dj = 0; dj < cells->side; dj++)
+		for (uint32_t di = 0; di < cells->side; di++)
+			if (!cell_floor(cells, (int32_t)(bi * cells->side + di), (int32_t)(bj * cells->side + dj), level))
+				return false;
+	return true;
+}
+
+// The slabs of a building: a roof's by its roof and its block, a floor's by its level and its block.
+typedef struct {
+	uint32_t root;
+	uint32_t piece;
+	uint32_t next;
+} RoofSlab;
+
+typedef struct {
+	Mesh *mesh;
+	uint32_t blocks;
+	// For each block, one more than the number of the first of its roofs' slabs; each names the next the same way.
+	uint32_t *roof_first;
+	RoofSlab *roofs;
+	uint32_t roof_count;
+	// A piece for each level of each block, 0 for none.
+	uint32_t *floors;
+} Slabs;
+
+static uint32_t roof_slab_find(const Slabs *slabs, uint32_t root, uint32_t block)
+{
+	for (uint32_t n = slabs->roof_first[block]; n; n = slabs->roofs[n - 1].next)
+		if (slabs->roofs[n - 1].root == root)
+			return slabs->roofs[n - 1].piece;
+	return 0;
+}
+
+static uint32_t roof_slab(Slabs *slabs, uint32_t root, uint32_t block)
+{
+	const uint32_t found = roof_slab_find(slabs, root, block);
+	if (found)
+		return found;
+	const uint32_t piece = mesh_piece_new(slabs->mesh, PACK_SLAB, vec3(0.0f, 1.0f, 0.0f));
+	slabs->roofs = regrow(slabs->roofs, (slabs->roof_count + 1) * sizeof slabs->roofs[0]);
+	slabs->roofs[slabs->roof_count] = (RoofSlab){ root, piece, slabs->roof_first[block] };
+	slabs->roof_first[block] = ++slabs->roof_count;
+	return piece;
+}
+
+static uint32_t floor_slab(Slabs *slabs, uint32_t level, uint32_t block)
+{
+	uint32_t *const piece = &slabs->floors[(size_t)level * slabs->blocks + block];
+	if (!*piece)
+		*piece = mesh_piece_new(slabs->mesh, PACK_SLAB, vec3(0.0f, 1.0f, 0.0f));
+	return *piece;
+}
+
+// A level face of four corners, whichever way round they come: its front up, or down.
+static void level_face(Mesh *mesh, uint32_t material, const float tint[3], const Vec3 corners[4], bool up)
+{
+	Vec3 turned[4] = { corners[0], corners[1], corners[2], corners[3] };
+	const Vec3 normal = vec3_cross(vec3_sub(turned[1], turned[0]), vec3_sub(turned[2], turned[0]));
+	if ((normal.y > 0.0f) != up) {
+		const Vec3 kept = turned[1];
+		turned[1] = turned[3];
+		turned[3] = kept;
+	}
+	part_face(mesh_part(mesh, material, tint), turned, 4, NULL);
+}
+
+// The inside of a building: board on the backs of its walls and under its floors and roof, concrete on its floors.
+static const float INSIDE[3] = { 0.80f, 0.78f, 0.74f };
+static const float FLOOR[3] = { 0.62f, 0.61f, 0.60f };
+static const float SLAB_THICK = 0.3f;
 
 // A building a cell at a time across its own axes, its roof at the scan's height in each, a wall wherever the roof
 // steps and at its edge; the cells' outer corners are moved onto OpenStreetMap's outline where it has one. Into a
@@ -1674,50 +1914,152 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 	walls_kind = open || into ? WALLS_BARE : lot->parking ? WALLS_DECKS : big ? WALLS_HALL : WALLS_ROOMS;
 	walls_period = c <= 1.0f ? 3 : 2;
 	const float *const wall_tint = open ? DECK : big ? SALMON : tint;
+	// A building in full comes apart, in pieces: blocks of cells some five metres a side for its roofs and floors,
+	// and bays of wall three to five metres wide.
+	const bool apart = !into && !open;
+	Cells grid = { .lot = lot, .nu = nu, .nv = nv, .c = c, .u0 = u0, .v0 = v0, .in = in, .roots = roots, .high = high,
+		.corner = (const float (*)[2])corner };
+	grid.side = c <= 1.0f ? 5 : c <= 1.5f ? 4 : 2;
+	grid.bu = (nu + grid.side - 1) / grid.side;
+	grid.bv = (nv + grid.side - 1) / grid.side;
+	grid.ground = land_at(lot->mx, lot->mz);
+	grid.floors = apart && !big;
+	const uint32_t blocks = grid.bu * grid.bv;
+	float *level = NULL;
+	uint8_t *square = NULL, *whole = NULL;
+	Slabs slabs = { .mesh = mesh, .blocks = blocks };
+	Column *columns = NULL;
+	uint32_t column_count = 0;
+	if (apart) {
+		// A level roof stands at one height, its own over the middle of the ground under it, and not at the ground's
+		// own height under each corner: so its blocks are flat, and meet along straight lines.
+		level = need(cells * sizeof level[0]);
+		float *const sum = need(cells * sizeof sum[0]);
+		float *const count = need(cells * sizeof count[0]);
+		float *const first = need(cells * sizeof first[0]);
+		for (uint32_t j = 0; j < nv; j++) {
+			for (uint32_t i = 0; i < nu; i++) {
+				const size_t k = (size_t)j * nu + i;
+				if (!in[k])
+					continue;
+				float x, z;
+				lot_world(lot, u0 + ((float)i + 0.5f) * c, v0 + ((float)j + 0.5f) * c, &x, &z);
+				if (count[roots[k]] == 0.0f)
+					first[roots[k]] = high[k];
+				else if (high[k] != first[roots[k]])
+					level[roots[k]] = -1e30f;
+				sum[roots[k]] += land_at(x, z);
+				count[roots[k]] += 1.0f;
+			}
+		}
+		for (size_t k = 0; k < cells; k++)
+			level[k] = count[k] > 0.0f && level[k] > -1e29f ? sum[k] / count[k] + first[k] : -1e30f;
+		free(sum);
+		free(count);
+		free(first);
+		grid.level = level;
+		square = need(blocks ? blocks : 1);
+		whole = need(blocks ? blocks : 1);
+		for (uint32_t bj = 0; bj < grid.bv; bj++) {
+			for (uint32_t bi = 0; bi < grid.bu; bi++) {
+				const uint32_t block = bj * grid.bu + bi;
+				square[block] = block_square(&grid, bi, bj);
+				// One roof, level, over every cell of it.
+				bool one = square[block];
+				const size_t k0 = (size_t)(bj * grid.side) * nu + bi * grid.side;
+				for (uint32_t dj = 0; dj < grid.side && one; dj++)
+					for (uint32_t di = 0; di < grid.side && one; di++) {
+						const size_t k = k0 + (size_t)dj * nu + di;
+						one = in[k] && roots[k] == roots[k0] && level[roots[k]] > -1e29f;
+					}
+				whole[block] = one;
+			}
+		}
+		slabs.roof_first = need((blocks ? blocks : 1) * sizeof slabs.roof_first[0]);
+		slabs.floors = need((size_t)BANDS * (blocks ? blocks : 1) * sizeof slabs.floors[0]);
+		banding.ground = grid.ground;
+	}
+	const SetMaterials *const m = &set_materials;
 	for (uint32_t j = 0; j < nv; j++) {
 		for (uint32_t i = 0; i < nu; i++) {
 			const size_t k = (size_t)j * nu + i;
 			if (!in[k])
 				continue;
-			// This cell's four corners: where each is, and how high this cell's roof is at it, the middle of its own
-			// roof's cells round the corner.
+			// This cell's four corners: where each is, and how high this cell's roof is at it.
 			Vec3 at[4];
 			float ground[4];
-			for (uint32_t q = 0; q < 4; q++) {
-				const uint32_t ci = i + (q == 1 || q == 2), cj = j + (q >= 2);
-				float sum = 0.0f, count = 0.0f;
-				for (uint32_t n = 0; n < 4; n++) {
-					const int32_t pi = (int32_t)ci - (int32_t)(n % 2), pj = (int32_t)cj - (int32_t)(n / 2);
-					if (pi < 0 || pj < 0 || pi >= (int32_t)nu || pj >= (int32_t)nv)
-						continue;
-					const size_t p = (size_t)pj * nu + pi;
-					if (in[p] && roots[p] == roots[k]) {
-						sum += high[p];
-						count += 1.0f;
-					}
-				}
-				float x, z;
-				lot_world(lot, corner[(size_t)cj * cu + ci][0], corner[(size_t)cj * cu + ci][1], &x, &z);
-				ground[q] = land_at(x, z);
-				at[q] = vec3(x, ground[q] + sum / count, z);
-			}
+			for (uint32_t q = 0; q < 4; q++)
+				at[q] = cells_corner(&grid, i + (q == 1 || q == 2), j + (q >= 2), roots[k], &ground[q]);
 			const bool plain_roof = high[k] > 20.0f;
 			const uint32_t roof = plain_roof ? roof_plain : into ? roof_photo : roof_near;
 			const float *const roof_tint = plain_roof ? DECK : PHOTO;
-			roof_triangle(mesh, roof, roof_tint, at[0], at[1], at[2]);
-			roof_triangle(mesh, roof, roof_tint, at[0], at[2], at[3]);
+			const uint32_t bi = i / grid.side, bj = j / grid.side, block = bj * grid.bu + bi;
+			const bool block_first = i % grid.side == 0 && j % grid.side == 0;
+			if (apart) {
+				// The roof and its underside: a block's in one where the block is whole, else a cell's.
+				mesh_piece = roof_slab(&slabs, roots[k], block);
+				Vec3 top[4] = { at[0], at[1], at[2], at[3] };
+				if (whole[block]) {
+					float unused;
+					for (uint32_t q = 0; q < 4; q++)
+						top[q] = cells_corner(&grid, (bi + (q == 1 || q == 2)) * grid.side, (bj + (q >= 2)) * grid.side, roots[k],
+							&unused);
+				}
+				if (!whole[block] || block_first) {
+					roof_triangle(mesh, roof, roof_tint, top[0], top[1], top[2]);
+					roof_triangle(mesh, roof, roof_tint, top[0], top[2], top[3]);
+					Vec3 under[4];
+					for (uint32_t q = 0; q < 4; q++)
+						under[q] = vec3(top[q].x, top[q].y - SLAB_THICK, top[q].z);
+					mesh_inner = true;
+					level_face(mesh, m->drywall, INSIDE, under, false);
+					mesh_inner = false;
+				}
+				// Its floors, a level at a time up to the roof: a slab with a top and an underside.
+				for (uint32_t n = 1; cell_floor(&grid, (int32_t)i, (int32_t)j, n); n++) {
+					const bool all = square[block] && block_floor(&grid, bi, bj, n);
+					mesh_piece = floor_slab(&slabs, n, block);
+					const float y = grid.ground + (float)n * BAND;
+					mesh_inner = true;
+					if (!all || block_first) {
+						Vec3 face[4], under[4];
+						for (uint32_t q = 0; q < 4; q++) {
+							Vec3 from = at[q];
+							if (all) {
+								float unused;
+								from = cells_corner(&grid, (bi + (q == 1 || q == 2)) * grid.side, (bj + (q >= 2)) * grid.side,
+									roots[k], &unused);
+							}
+							face[q] = vec3(from.x, y, from.z);
+							under[q] = vec3(from.x, y - SLAB_THICK, from.z);
+						}
+						level_face(mesh, m->concrete, FLOOR, face, true);
+						level_face(mesh, m->drywall, INSIDE, under, false);
+					}
+					// The slab's edge shows where the wall before it is gone: a little inside the wall's line.
+					static const int32_t beside[4][2] = { { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } };
+					const Vec3 centre = vec3_scale(vec3_add(vec3_add(at[0], at[1]), vec3_add(at[2], at[3])), 0.25f);
+					for (uint32_t s = 0; s < 4; s++) {
+						if (cell_floor(&grid, (int32_t)i + beside[s][0], (int32_t)j + beside[s][1], n))
+							continue;
+						Vec3 away = vec3_sub(vec3_scale(vec3_add(at[s], at[(s + 1) % 4]), 0.5f), centre);
+						away.y = 0.0f;
+						away = vec3_normalize(away);
+						const Vec3 ea = vec3_sub(at[s], vec3_scale(away, 0.06f)), eb = vec3_sub(at[(s + 1) % 4], vec3_scale(away, 0.06f));
+						wall_quad(mesh, m->concrete, FLOOR, ea, eb, y - SLAB_THICK, y - SLAB_THICK, y, y, away);
+					}
+					mesh_inner = false;
+				}
+				mesh_piece = 0;
+			} else {
+				roof_triangle(mesh, roof, roof_tint, at[0], at[1], at[2]);
+				roof_triangle(mesh, roof, roof_tint, at[0], at[2], at[3]);
+			}
 			if (open) {
 				// A roof on posts is seen from under it too.
 				const Vec3 under[4] = { vec3(at[3].x, at[3].y - 0.25f, at[3].z), vec3(at[2].x, at[2].y - 0.25f, at[2].z),
 					vec3(at[1].x, at[1].y - 0.25f, at[1].z), vec3(at[0].x, at[0].y - 0.25f, at[0].z) };
-				Vec3 turned[4] = { under[0], under[1], under[2], under[3] };
-				const Vec3 normal = vec3_cross(vec3_sub(turned[1], turned[0]), vec3_sub(turned[2], turned[0]));
-				if (normal.y > 0.0f) {
-					const Vec3 swap = turned[1];
-					turned[1] = turned[3];
-					turned[3] = swap;
-				}
-				part_face(mesh_part(mesh, set_materials.concrete, DECK), turned, 4, NULL);
+				level_face(mesh, m->concrete, DECK, under, false);
 			}
 			// Its four sides: corner q to corner q + 1, and the cell past each.
 			static const int32_t past[4][2] = { { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } };
@@ -1727,25 +2069,112 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 				const int32_t pi = (int32_t)i + past[s][0], pj = (int32_t)j + past[s][1];
 				const bool there = pi >= 0 && pj >= 0 && pi < (int32_t)nu && pj < (int32_t)nv &&
 					in[(size_t)pj * nu + pi];
+				const size_t p = there ? (size_t)pj * nu + (size_t)pi : k;
+				// No wall where the roof runs on, or the roof past this side is the higher: that cell makes the wall.
+				if (there && (roots[p] == roots[k] || high[p] >= high[k]))
+					continue;
 				Vec3 outward = vec3_sub(vec3_scale(vec3_add(a, b), 0.5f), middle);
 				outward.y = 0.0f;
-				if (!there) {
-					if (open)
-						wall_quad(mesh, set_materials.stucco, TRIM, a, b, a.y - 0.3f, b.y - 0.3f, a.y, b.y, outward);
-					else
-						wall_of(mesh, into != NULL, a, b, ground[s] - 1.0f, ground[(s + 1) % 4] - 1.0f, a.y, b.y, outward, wall_tint,
-							true, s % 2 ? j : i);
+				if (open && !there) {
+					wall_quad(mesh, m->stucco, TRIM, a, b, a.y - 0.3f, b.y - 0.3f, a.y, b.y, outward);
 					continue;
 				}
-				const size_t p = (size_t)pj * nu + pi;
-				if (roots[p] == roots[k] || high[p] >= high[k])
+				// The wall's feet: under the ground at the building's edge, and on the lower roof at a step.
+				float foot_a = ground[s] - 1.0f, foot_b = ground[(s + 1) % 4] - 1.0f;
+				if (there) {
+					const float foot = ground[s] * 0.5f + ground[(s + 1) % 4] * 0.5f + high[p];
+					foot_a = fminf(foot, a.y);
+					foot_b = fminf(foot, b.y);
+					if (apart) {
+						float unused;
+						const uint32_t q = (s + 1) % 4;
+						foot_a = fminf(cells_corner(&grid, i + (s == 1 || s == 2), j + (s >= 2), roots[p], &unused).y, a.y);
+						foot_b = fminf(cells_corner(&grid, i + (q == 1 || q == 2), j + (q >= 2), roots[p], &unused).y, b.y);
+					}
+				}
+				Column *column = NULL;
+				if (apart) {
+					// Which bay of which line of the cells this side is part of: its column of pieces.
+					const uint32_t bay = s % 2 ? j : i, line = s % 2 ? i : j;
+					const uint32_t rests = there ? roof_slab(&slabs, roots[p], (uint32_t)(pj / (int32_t)grid.side) * grid.bu +
+						(uint32_t)(pi / (int32_t)grid.side)) : 0;
+					column = column_of(&columns, &column_count, s | line << 2 | (bay / walls_period) << 16);
+					if (there && !column->rests)
+						column->rests = rests;
+					banding.column = column;
+					banding.out = vec3_normalize(outward);
+					banding.on = true;
+				}
+				if (there)
+					wall_of(mesh, into != NULL, a, b, foot_a, foot_b, a.y, b.y, outward, high[k] > 22.0f ? CREAM : wall_tint, false,
+						0);
+				else
+					wall_of(mesh, into != NULL, a, b, foot_a, foot_b, a.y, b.y, outward, wall_tint, true, s % 2 ? j : i);
+				if (!apart)
 					continue;
-				// The lower roof's heights at these two corners are its own cells' round them; its own middle does.
-				const float foot = ground[s] * 0.5f + ground[(s + 1) % 4] * 0.5f + high[p];
-				wall_of(mesh, into != NULL, a, b, fminf(foot, a.y), fminf(foot, b.y), a.y, b.y, outward,
-					high[k] > 22.0f ? CREAM : wall_tint, false, 0);
+				// Its back, which is the building's inside.
+				mesh_inner = true;
+				wall_quad(mesh, m->drywall, INSIDE, a, b, fmaxf(foot_a, ground[s]), fmaxf(foot_b, ground[(s + 1) % 4]), a.y, b.y,
+					vec3_scale(outward, -1.0f));
+				mesh_inner = false;
+				banding.on = false;
+				// What each of its pieces carries: the floor over it, or at its head the roof.
+				const uint32_t top_band = band_of((a.y + b.y) * 0.5f - 0.05f);
+				for (uint32_t n = 0; n < BANDS; n++) {
+					// The slab first: making one may move the pieces.
+					uint32_t slab = cell_floor(&grid, (int32_t)i, (int32_t)j, n + 1) ? floor_slab(&slabs, n + 1, block) : 0;
+					if (!slab && n == top_band)
+						slab = roof_slab(&slabs, roots[k], block);
+					if (column->pieces[n] && !mesh->piece_info[column->pieces[n] - 1].links[2])
+						mesh->piece_info[column->pieces[n] - 1].links[2] = slab;
+				}
 			}
 		}
+	}
+	if (apart) {
+		// Each piece of wall stands on the one under it, or on the roof a step stands on, and has the bays beside it
+		// along its line.
+		for (uint32_t n = 0; n < column_count; n++) {
+			const Column *const column = &columns[n];
+			const uint32_t group = column->key >> 16;
+			const Column *const before = group ? column_find(columns, column_count, (column->key & 0xFFFFu) | (group - 1) << 16) : NULL;
+			const Column *const after = column_find(columns, column_count, (column->key & 0xFFFFu) | (group + 1) << 16);
+			bool lowest = true;
+			for (uint32_t b = 0; b < BANDS; b++) {
+				if (!column->pieces[b])
+					continue;
+				PieceInfo *const info = &mesh->piece_info[column->pieces[b] - 1];
+				info->under = b && column->pieces[b - 1] ? column->pieces[b - 1] : lowest && b ? column->rests : 0;
+				lowest = false;
+				info->links[0] = before ? before->pieces[b] : 0;
+				info->links[1] = after ? after->pieces[b] : 0;
+			}
+		}
+		// Each slab has the slabs beside it: of its own roof, or of its own level.
+		static const int32_t beside[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+		for (uint32_t block = 0; block < blocks; block++) {
+			const int32_t bi = (int32_t)(block % grid.bu), bj = (int32_t)(block / grid.bu);
+			for (uint32_t d = 0; d < 4; d++) {
+				const int32_t oi = bi + beside[d][0], oj = bj + beside[d][1];
+				if (oi < 0 || oj < 0 || oi >= (int32_t)grid.bu || oj >= (int32_t)grid.bv)
+					continue;
+				const uint32_t other = (uint32_t)oj * grid.bu + (uint32_t)oi;
+				for (uint32_t n = slabs.roof_first[block]; n; n = slabs.roofs[n - 1].next)
+					mesh->piece_info[slabs.roofs[n - 1].piece - 1].links[d] = roof_slab_find(&slabs, slabs.roofs[n - 1].root, other);
+				for (uint32_t n = 1; n < BANDS; n++) {
+					const uint32_t piece = slabs.floors[(size_t)n * blocks + block];
+					if (piece)
+						mesh->piece_info[piece - 1].links[d] = slabs.floors[(size_t)n * blocks + other];
+				}
+			}
+		}
+		free(columns);
+		free(slabs.roofs);
+		free(slabs.roof_first);
+		free(slabs.floors);
+		free(level);
+		free(square);
+		free(whole);
 	}
 	mesh_picture_origin = kept_origin;
 	free(corner);
@@ -1756,12 +2185,22 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 	free(roots);
 	if (into)
 		return;
-	// A level roof and a plain wall need few of their cells' triangles.
-	mesh_tidy(mesh, 0.02f);
-	const uint32_t triangles = mesh_triangles(mesh);
-	uint32_t far = triangles / 4;
-	far = far < 80 ? 80 : far > 3500 ? 3500 : far;
-	mesh_finish(mesh, 0, far);
+	if (apart) {
+		uint32_t outside = 0;
+		for (uint32_t p = 0; p < mesh->part_count; p++)
+			outside += mesh->parts[p].inner ? 0 : mesh->parts[p].index_count / 3;
+		uint32_t far = outside / 4;
+		far = far < 80 ? 80 : far > 3500 ? 3500 : far;
+		count_pieces += mesh->piece_count;
+		mesh_finish_pieces(mesh, far);
+	} else {
+		// A level roof and a plain wall need few of their cells' triangles.
+		mesh_tidy(mesh, 0.02f);
+		const uint32_t triangles = mesh_triangles(mesh);
+		uint32_t far = triangles / 4;
+		far = far < 80 ? 80 : far > 3500 ? 3500 : far;
+		mesh_finish(mesh, 0, far);
+	}
 	object_place(mesh, vec3(0.0f, 0.0f, 0.0f), 0.0f, 1.0f, 0, NULL, 0.0f);
 }
 
@@ -1911,15 +2350,8 @@ static void plain_build(const Lot *lot, Mesh *mesh)
 	}
 }
 
-// A house inside the border: built in full (bake_house.c), one mesh for every house of the same size and kind.
-typedef struct {
-	uint32_t wide, deep, storeys, kind;
-	Mesh *mesh;
-} Plan;
-
-static Plan plans[48];
-static uint32_t plan_count;
-
+// A house inside the border: built in full (bake_house.c) where it stands, a mesh of its own, so that each can come
+// apart by itself.
 static void house_place(const Lot *lot)
 {
 	float wide = lot->hi_u - lot->lo_u, deep = lot->hi_v - lot->lo_v;
@@ -1927,47 +2359,9 @@ static void house_place(const Lot *lot)
 	deep = deep < 5.0f ? 5.0f : deep > 16.0f ? 16.0f : deep;
 	const uint32_t storeys = lot->tall > 6.2f ? 2 : 1;
 	const uint32_t kind = hash((uint32_t)lot->id) % 3;
-	Plan want = { (uint32_t)lroundf(wide), (uint32_t)lroundf(deep), storeys, kind, NULL };
-	Plan *plan = NULL;
-	uint32_t least = 0xFFFFFFFFu;
-	for (uint32_t i = 0; i < plan_count; i++) {
-		if (plans[i].storeys != storeys)
-			continue;
-		const uint32_t apart = (uint32_t)abs((int)plans[i].wide - (int)want.wide) * 4 +
-			(uint32_t)abs((int)plans[i].deep - (int)want.deep) * 4 + (plans[i].kind != kind);
-		if (apart < least) {
-			least = apart;
-			plan = &plans[i];
-		}
-	}
-	if (least != 0 && plan_count < sizeof plans / sizeof plans[0]) {
-		plan = &plans[plan_count++];
-		*plan = want;
-		const float *const stucco = STUCCO[hash((uint32_t)lot->id + 7) % (sizeof STUCCO / sizeof STUCCO[0])];
-		House house = {
-			.frame = { vec3(0.0f, 0.0f, 0.0f), 0.0f },
-			.width = (float)want.wide,
-			.depth = (float)want.deep,
-			.door_a = (float)want.wide * (kind == 1 ? 0.3f : 0.62f),
-			.storeys = storeys,
-			.stucco = { stucco[0], stucco[1], stucco[2] },
-			.trim = { TRIM[0], TRIM[1], TRIM[2] },
-			.roof_tint = { 0.80f, 0.70f, 0.62f },
-			.door_tint = { 0.36f, 0.26f, 0.20f },
-			.roof = kind == 2 ? set_materials.tiles_dark : set_materials.tiles,
-			.seed = hash((uint32_t)lot->id),
-		};
-		char name[64];
-		snprintf(name, sizeof name, "house_%ux%u_%u_%u", (unsigned)want.wide, (unsigned)want.deep, (unsigned)storeys,
-			(unsigned)kind);
-		const Vec3 kept = mesh_picture_origin;
-		mesh_picture_origin = vec3(0.0f, 0.0f, 0.0f);
-		plan->mesh = house_build(&house, name);
-		mesh_picture_origin = kept;
-		mesh_finish(plan->mesh, 0, 420);
-	}
-	if (!plan)
-		return;
+	// Whole metres, so that the bays of its walls come out even.
+	wide = roundf(wide);
+	deep = roundf(deep);
 	// Its front is the long side that looks at the nearest street.
 	float least_street = 1e30f, sx = 0.0f, sz = 0.0f;
 	for (uint32_t w = 0; w < survey.way_count; w++) {
@@ -1990,14 +2384,33 @@ static void house_place(const Lot *lot)
 	}
 	const bool towards_low = -sx * lot->az + sz * lot->ax < 0.0f;
 	const float mid_u = (lot->lo_u + lot->hi_u) * 0.5f, mid_v = (lot->lo_v + lot->hi_v) * 0.5f;
-	const float half_wide = (float)plan->wide * 0.5f, half_deep = (float)plan->deep * 0.5f;
+	// The house's own axes: its front wall's middle, the rest of it behind.
 	float x, z;
-	if (towards_low)
-		lot_world(lot, mid_u - half_wide, mid_v - half_deep, &x, &z);
-	else
-		lot_world(lot, mid_u + half_wide, mid_v + half_deep, &x, &z);
+	lot_world(lot, mid_u, towards_low ? mid_v - deep * 0.5f : mid_v + deep * 0.5f, &x, &z);
 	const float yaw = atan2f(lot->az, lot->ax) + (towards_low ? 0.0f : PI);
-	object_place(plan->mesh, vec3(x, land_at(lot->mx, lot->mz) + 0.05f, z), yaw, 1.0f, 0, NULL, 0.0f);
+	const float *const stucco = STUCCO[hash((uint32_t)lot->id + 7) % (sizeof STUCCO / sizeof STUCCO[0])];
+	const House house = {
+		.frame = { vec3(x, land_at(lot->mx, lot->mz) + 0.05f, z), yaw },
+		.width = wide,
+		.depth = deep,
+		.door_a = wide * (kind == 1 ? 0.3f : 0.62f) - wide * 0.5f,
+		.storeys = storeys,
+		.stucco = { stucco[0], stucco[1], stucco[2] },
+		.trim = { TRIM[0], TRIM[1], TRIM[2] },
+		.roof_tint = { 0.80f, 0.70f, 0.62f },
+		.door_tint = { 0.36f, 0.26f, 0.20f },
+		.roof = kind == 2 ? set_materials.tiles_dark : set_materials.tiles,
+		.seed = hash((uint32_t)lot->id),
+	};
+	char name[64];
+	snprintf(name, sizeof name, "house_%lld", (long long)lot->id);
+	const Vec3 kept = mesh_picture_origin;
+	mesh_picture_origin = house.frame.origin;
+	Mesh *const mesh = house_build(&house, name);
+	mesh_picture_origin = kept;
+	count_pieces += mesh->piece_count;
+	mesh_finish_pieces(mesh, 420);
+	object_place(mesh, vec3(0.0f, 0.0f, 0.0f), 0.0f, 1.0f, 0, NULL, 0.0f);
 }
 
 // The tiles' meshes of what stands past the border.
@@ -2252,9 +2665,9 @@ static void buildings_build(void)
 	printf("bake: %u things the scan found stand as high as a building but are too rough or too thin to be one, and are "
 		"left out\n", (unsigned)rough_left);
 	printf("bake: %u buildings have OpenStreetMap's outline and %u more the scan alone found; %u are built in full and "
-		"%u are houses of %u kinds, inside the border; %u plain ones stand round it in %u tiles; the tallest (%lld) "
-		"stands %.1f m\n", (unsigned)outlined, (unsigned)scanned, (unsigned)count_full, (unsigned)count_houses,
-		(unsigned)plan_count, (unsigned)count_plain, (unsigned)tile_count, (long long)tallest_id, (double)tallest);
+		"%u are houses, inside the border, and come apart in %u pieces; %u plain ones stand round it in %u tiles; the "
+		"tallest (%lld) stands %.1f m\n", (unsigned)outlined, (unsigned)scanned, (unsigned)count_full, (unsigned)count_houses,
+		(unsigned)count_pieces, (unsigned)count_plain, (unsigned)tile_count, (long long)tallest_id, (double)tallest);
 }
 
 // Trees

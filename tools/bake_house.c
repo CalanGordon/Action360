@@ -18,6 +18,8 @@
 #define OVERHANG 0.45f
 #define PITCH 0.42f
 
+enum { WALLS = 8, LEVELS = 4, WALL_BAYS = 40, ROOF_PANELS = 24 };
+
 typedef struct {
 	Mesh *mesh;
 	const House *house;
@@ -33,6 +35,15 @@ typedef struct {
 	Skin shutter;
 	Skin roof;
 	float soot_tint[3];
+	// The pieces it comes apart in. Its walls: by wall (0 to 3 the house's own, the side at low a, the back, the side at
+	// high a and the front; 4 to 7 the garage's the same way), level and bay. Its roofs' panels: by roof (the
+	// house's, the garage's), face and panel. And its ceiling.
+	uint32_t wall_pieces[WALLS][LEVELS][WALL_BAYS];
+	uint32_t wall_bays[WALLS];
+	uint32_t roof_pieces[2][4][ROOF_PANELS];
+	uint32_t roof_panels[2][4];
+	uint32_t roof_now;
+	uint32_t ceiling;
 } Build;
 
 static const float DARK_WOOD[3] = { 0.34f, 0.27f, 0.22f };
@@ -88,6 +99,86 @@ static void wall_slab(Build *build, const float from[2], const float along[2], f
 	mesh_slab(build->mesh, corners, 4, thickness, skin, marks);
 }
 
+// The piece of a bay of a wall at a level, made if there is none: out is the way the wall faces, in the house's
+// own axes.
+static uint32_t wall_piece(Build *build, uint32_t ordinal, uint32_t level, uint32_t bay, uint32_t count, float out_a,
+	float out_b)
+{
+	if (ordinal >= WALLS || level >= LEVELS || bay >= WALL_BAYS)
+		return 0;
+	build->wall_bays[ordinal] = count < WALL_BAYS ? count : WALL_BAYS;
+	uint32_t *const piece = &build->wall_pieces[ordinal][level][bay];
+	if (!*piece) {
+		const float c = cosf(build->house->frame.yaw), s = sinf(build->house->frame.yaw);
+		*piece = mesh_piece_new(build->mesh, PACK_WALL, vec3(out_a * c - out_b * s, 0.0f, out_a * s + out_b * c));
+	}
+	return *piece;
+}
+
+// What holds what: each bay of wall stands on the bay under it and has the bays beside it, round the corners too;
+// the bays at the walls' heads carry the roof's panels over them; each panel has the panels beside it, round the
+// hips, and the ceiling hangs from them all.
+static void link_pieces(Build *build, uint32_t storeys)
+{
+	PieceInfo *const info = build->mesh->piece_info;
+	// The house's walls go round it and meet; the garage's run from the house's front and back to it.
+	static const uint32_t ROUND[2][4] = { { 0, 1, 2, 3 }, { 6, 7, 4, 4 } };
+	static const uint32_t ROUND_COUNT[2] = { 4, 3 };
+	for (uint32_t group = 0; group < 2; group++) {
+		const uint32_t levels = group ? 1 : storeys < LEVELS ? storeys : LEVELS;
+		for (uint32_t level = 0; level < levels; level++) {
+			uint32_t first = 0, last = 0;
+			for (uint32_t w = 0; w < ROUND_COUNT[group]; w++) {
+				const uint32_t wall = ROUND[group][w];
+				for (uint32_t bay = 0; bay < build->wall_bays[wall]; bay++) {
+					const uint32_t piece = build->wall_pieces[wall][level][bay];
+					if (!piece)
+						continue;
+					if (level)
+						info[piece - 1].under = build->wall_pieces[wall][level - 1][bay];
+					if (last) {
+						info[piece - 1].links[0] = last;
+						info[last - 1].links[1] = piece;
+					}
+					first = first ? first : piece;
+					last = piece;
+					// The roof's face over a wall is the one of its own number.
+					const uint32_t face = wall % 4, panels = build->roof_panels[group][face];
+					if (level + 1 == levels && panels) {
+						uint32_t panel = (uint32_t)(((float)bay + 0.5f) / (float)build->wall_bays[wall] * (float)panels);
+						panel = panel < panels ? panel : panels - 1;
+						info[piece - 1].links[2] = build->roof_pieces[group][face][panel];
+					}
+				}
+			}
+			if (group == 0 && first && last && first != last) {
+				info[first - 1].links[0] = last;
+				info[last - 1].links[1] = first;
+			}
+		}
+		uint32_t first = 0, last = 0;
+		for (uint32_t face = 0; face < 4; face++) {
+			for (uint32_t panel = 0; panel < build->roof_panels[group][face]; panel++) {
+				const uint32_t piece = build->roof_pieces[group][face][panel];
+				if (!piece)
+					continue;
+				if (last) {
+					info[piece - 1].links[0] = last;
+					info[last - 1].links[1] = piece;
+				}
+				if (group == 0)
+					info[piece - 1].links[2] = build->ceiling;
+				first = first ? first : piece;
+				last = piece;
+			}
+		}
+		if (first && last && first != last) {
+			info[first - 1].links[0] = last;
+			info[last - 1].links[1] = first;
+		}
+	}
+}
+
 // What stands in a bay: 'S' a solid wall, 'W' a window, 'D' a door.
 static char bay_kind(const Build *build, char side, uint32_t i, uint32_t count, uint32_t level, float a_middle)
 {
@@ -117,7 +208,8 @@ static char bay_kind(const Build *build, char side, uint32_t i, uint32_t count, 
 }
 
 // A wall from one corner of the plan to the next, the house on its left, from h0 up a storey: its bays.
-static void wall(Build *build, float a0, float b0, float a1, float b1, float h0, char side, uint32_t level, float top)
+static void wall(Build *build, float a0, float b0, float a1, float b1, float h0, char side, uint32_t level, float top,
+	uint32_t ordinal)
 {
 	const float length = sqrtf((a1 - a0) * (a1 - a0) + (b1 - b0) * (b1 - b0));
 	if (length < 0.2f)
@@ -134,6 +226,7 @@ static void wall(Build *build, float a0, float b0, float a1, float b1, float h0,
 		const float s1 = s0 + bay;
 		const float a_middle = a0 + along[0] * (s0 + s1) * 0.5f;
 		char kind = side == 'G' ? 'S' : bay_kind(build, side, i, count, level, a_middle);
+		mesh_piece = wall_piece(build, ordinal, level, i, count, -along[1], along[0]);
 		if (house->bare && kind == 'D')
 			kind = 'W';
 		if (kind == 'S') {
@@ -169,30 +262,33 @@ static void wall(Build *build, float a0, float b0, float a1, float b1, float h0,
 				wall_slab(build, from, along, s0 + jamb, s1 - jamb, h0 + 0.02f, h0 + DOOR_HEAD, 0.07f, 0.05f, &build->door,
 					top);
 		}
+		mesh_piece = 0;
 	}
 }
 
 // The four walls of a box of the plan, from its low corner round with the house on the left: the side at low a,
 // the back, the side at high a, the front. front names what the front's bays are.
 static void walls(Build *build, float a0, float b0, float a1, float b1, float h0, char front, bool with_back,
-	uint32_t level, float top)
+	uint32_t level, float top, uint32_t base)
 {
-	wall(build, a0, b0, a0, b1, h0, front == 'G' ? 'G' : 'L', level, top);
+	wall(build, a0, b0, a0, b1, h0, front == 'G' ? 'G' : 'L', level, top, base);
 	if (with_back)
-		wall(build, a0, b1, a1, b1, h0, front == 'G' ? 'G' : 'B', level, top);
-	wall(build, a1, b1, a1, b0, h0, front == 'G' ? 'G' : 'R', level, top);
+		wall(build, a0, b1, a1, b1, h0, front == 'G' ? 'G' : 'B', level, top, base + 1);
+	wall(build, a1, b1, a1, b0, h0, front == 'G' ? 'G' : 'R', level, top, base + 2);
 	if (front != 'G')
-		wall(build, a1, b0, a0, b0, h0, front, level, top);
+		wall(build, a1, b0, a0, b0, h0, front, level, top, base + 3);
 }
 
 // A face of a roof, from its eave (e0 to e1, the roof on the left seen from above) up to its ridge (r0 over e0, r1
 // over e1; the same place for a hip's triangle), in panels along the eave.
-static void roof_face(Build *build, Vec3 e0, Vec3 e1, Vec3 r0, Vec3 r1)
+static void roof_face(Build *build, Vec3 e0, Vec3 e1, Vec3 r0, Vec3 r1, uint32_t face)
 {
 	const House *const house = build->house;
 	const float length = vec3_length(vec3_sub(e1, e0));
 	uint32_t panels = (uint32_t)(length / 2.4f + 0.5f);
 	panels = panels ? panels : 1;
+	panels = panels < ROOF_PANELS ? panels : ROOF_PANELS;
+	build->roof_panels[build->roof_now][face] = panels;
 	const bool pointed = vec3_length(vec3_sub(r1, r0)) < 0.01f;
 	for (uint32_t i = 0; i < panels; i++) {
 		const float t0 = (float)i / (float)panels;
@@ -204,6 +300,8 @@ static void roof_face(Build *build, Vec3 e0, Vec3 e1, Vec3 r0, Vec3 r1)
 		const Vec3 low1 = vec3_add(e0, vec3_scale(vec3_sub(e1, e0), t1));
 		const Vec3 high0 = vec3_add(r0, vec3_scale(vec3_sub(r1, r0), t0));
 		const Vec3 high1 = vec3_add(r0, vec3_scale(vec3_sub(r1, r0), t1));
+		mesh_piece = build->roof_pieces[build->roof_now][face][i] =
+			mesh_piece_new(build->mesh, PACK_SLAB, vec3(0.0f, 1.0f, 0.0f));
 		uint8_t marks[4] = { 255, 0, 0, 255 };
 		if (house->burnt > 0.0f)
 			marks[MARK_SOOT] = (uint8_t)(255.0f * fminf(1.0f, house->burnt * (0.6f + 0.6f * random_unit(&build->seed))));
@@ -215,6 +313,7 @@ static void roof_face(Build *build, Vec3 e0, Vec3 e1, Vec3 r0, Vec3 r1)
 			mesh_slab(build->mesh, corners, 4, ROOF_THICK, &build->roof, marks);
 		}
 	}
+	mesh_piece = 0;
 }
 
 // A hip roof over a box of the plan whose walls stand to a height: its ridge along the box's longer way.
@@ -239,18 +338,18 @@ static void roof(Build *build, float a0, float b0, float a1, float b1, float hei
 		const float middle = (eb0 + eb1) * 0.5f;
 		const Vec3 low = frame_point(frame, ea0 + span * 0.5f, ridge, middle);
 		const Vec3 high = frame_point(frame, ea1 - span * 0.5f, ridge, middle);
-		roof_face(build, c0, c1, low, low);
-		roof_face(build, c1, c2, low, high);
-		roof_face(build, c2, c3, high, high);
-		roof_face(build, c3, c0, high, low);
+		roof_face(build, c0, c1, low, low, 0);
+		roof_face(build, c1, c2, low, high, 1);
+		roof_face(build, c2, c3, high, high, 2);
+		roof_face(build, c3, c0, high, low, 3);
 	} else {
 		const float middle = (ea0 + ea1) * 0.5f;
 		const Vec3 low = frame_point(frame, middle, ridge, eb0 + span * 0.5f);
 		const Vec3 high = frame_point(frame, middle, ridge, eb1 - span * 0.5f);
-		roof_face(build, c0, c1, low, high);
-		roof_face(build, c1, c2, high, high);
-		roof_face(build, c2, c3, high, low);
-		roof_face(build, c3, c0, low, low);
+		roof_face(build, c0, c1, low, high, 0);
+		roof_face(build, c1, c2, high, high, 1);
+		roof_face(build, c2, c3, high, low, 2);
+		roof_face(build, c3, c0, low, low, 3);
 	}
 }
 
@@ -269,7 +368,9 @@ static void ceiling(Build *build, float a0, float b0, float a1, float b1, float 
 	uint8_t marks[4] = { 255, 0, 0, 255 };
 	if (build->house->burnt > 0.0f)
 		marks[MARK_SOOT] = (uint8_t)(255.0f * fminf(1.0f, build->house->burnt * 1.1f));
+	mesh_piece = build->ceiling = mesh_piece_new(build->mesh, PACK_SLAB, vec3(0.0f, 1.0f, 0.0f));
 	mesh_slab(build->mesh, corners, 4, 0.1f, &skin, marks);
+	mesh_piece = 0;
 }
 
 Mesh *house_build(const House *house, const char *name)
@@ -304,7 +405,7 @@ Mesh *house_build(const House *house, const char *name)
 
 	const float top = STOREY * (float)house->storeys;
 	for (uint32_t level = 0; level < house->storeys; level++)
-		walls(&build, -half, 0.0f, half, house->depth, STOREY * (float)level, 'F', true, level, top);
+		walls(&build, -half, 0.0f, half, house->depth, STOREY * (float)level, 'F', true, level, top, 0);
 	if (!house->bare) {
 		roof(&build, -half, 0.0f, half, house->depth, top);
 		if (house->burnt < 0.5f)
@@ -316,30 +417,39 @@ Mesh *house_build(const House *house, const char *name)
 		const float from[2] = { -half + THICK, across };
 		const float along[2] = { 1.0f, 0.0f };
 		const float length = house->width - 2.0f * THICK;
+		const float c = cosf(house->frame.yaw), s = sinf(house->frame.yaw);
+		mesh_piece = mesh_piece_new(build.mesh, PACK_WALL, vec3(s, 0.0f, -c));
 		wall_slab(&build, from, along, 0.0f, length * 0.4f, 0.0f, STOREY, 0.0f, 0.12f, &build.inner, top);
+		mesh_piece = mesh_piece_new(build.mesh, PACK_WALL, vec3(s, 0.0f, -c));
 		wall_slab(&build, from, along, length * 0.4f + 1.0f, length, 0.0f, STOREY, 0.0f, 0.12f, &build.inner, top);
 		const float from_b[2] = { house->door_a + 1.6f, THICK };
 		const float along_b[2] = { 0.0f, 1.0f };
-		if (from_b[0] < half - 1.0f)
+		if (from_b[0] < half - 1.0f) {
+			mesh_piece = mesh_piece_new(build.mesh, PACK_WALL, vec3(-c, 0.0f, -s));
 			wall_slab(&build, from_b, along_b, 0.0f, across - 1.2f, 0.0f, STOREY, 0.0f, 0.12f, &build.inner, top);
+		}
+		mesh_piece = 0;
 	}
 
 	if (house->garage_side) {
 		const float g0 = build.garage_low;
 		const float g1 = build.garage_high;
 		const float front = -house->garage_reach;
-		walls(&build, g0, front, g1, 0.0f, 0.0f, 'G', false, 0, STOREY);
+		walls(&build, g0, front, g1, 0.0f, 0.0f, 'G', false, 0, STOREY, 4);
 		// The garage's front: a jamb each side, a head over, and the door between.
 		const float from[2] = { g1, front };
 		const float along[2] = { -1.0f, 0.0f };
 		const float length = g1 - g0;
 		const float jamb = 0.4f;
 		const float head = 2.25f;
+		mesh_piece = wall_piece(&build, 7, 0, 0, 1, 0.0f, -1.0f);
 		wall_slab(&build, from, along, 0.0f, jamb, 0.0f, head, 0.0f, THICK, &build.wall, STOREY);
 		wall_slab(&build, from, along, length - jamb, length, 0.0f, head, 0.0f, THICK, &build.wall, STOREY);
 		wall_slab(&build, from, along, 0.0f, length, head, STOREY, 0.0f, THICK, &build.wall, STOREY);
 		if (!house->bare && (house->burnt <= 0.0f || random_unit(&build.seed) > house->burnt * 0.6f))
 			wall_slab(&build, from, along, jamb, length - jamb, 0.02f, head, 0.10f, 0.05f, &build.shutter, STOREY);
+		mesh_piece = 0;
+		build.roof_now = 1;
 		if (!house->bare)
 			roof(&build, g0, front, g1, 1.0f, STOREY);
 	}
@@ -356,5 +466,6 @@ Mesh *house_build(const House *house, const char *name)
 			mesh_box(build.mesh, m->planks, CHARRED, house->frame.origin, house->frame.yaw, low, high, marks);
 		}
 	}
+	link_pieces(&build, house->storeys);
 	return build.mesh;
 }
