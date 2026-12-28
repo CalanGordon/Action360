@@ -25,9 +25,9 @@ enum {
 	CELL_BYTE = 256 / SMOKE_SHAPES_ACROSS,
 };
 
-_Static_assert(SMOKE_VERT_PUSH_REGISTERS == CLIP_REGISTERS + LIGHT_REGISTERS + DEPTH_REGISTERS,
+_Static_assert((int)SMOKE_VERT_PUSH_REGISTERS == CLIP_REGISTERS + LIGHT_REGISTERS + DEPTH_REGISTERS,
 	"smoke.vert takes a mat4 and seven vec4");
-_Static_assert(SMOKE_FRAG_PUSH_REGISTERS == DEPTH_REGISTERS, "smoke.frag takes one vec4");
+_Static_assert((int)SMOKE_FRAG_PUSH_REGISTERS == (int)DEPTH_REGISTERS, "smoke.frag takes one vec4");
 _Static_assert((int)LIGHT_REGISTERS <= (int)SCENE_LIGHT_REGISTERS, "smoke.vert takes the first of the scene's light");
 _Static_assert(SMOKE_PUFFS * 6 <= 65535, "a draw takes 65,535 indices at the most, and they are 16 bits each");
 _Static_assert(SMOKE_SHAPES == SMOKE_SHAPES_ACROSS * SMOKE_SHAPES_ACROSS, "the puffs' pictures are a square of them");
@@ -185,14 +185,14 @@ bool smoke_draw_open(SmokeDraw *draw, uint32_t width, uint32_t height)
 	// pixel j was drawn for the screen's pixel 2j: laid over half a texel on, it lands there and not a pixel off.
 	const float on_x = 1.0f / (float)width;
 	const float on_y = 1.0f / (float)height;
-	const float over[OVER_VERTICES][4] = {
+	const float square[OVER_VERTICES][4] = {
 		{ -1.0f, 1.0f, on_x, on_y },		 { 1.0f, 1.0f, 1.0f + on_x, on_y },	{ 1.0f, -1.0f, 1.0f + on_x, 1.0f + on_y },
 		{ -1.0f, 1.0f, on_x, on_y },		 { 1.0f, -1.0f, 1.0f + on_x, 1.0f + on_y }, { -1.0f, -1.0f, on_x, 1.0f + on_y },
 	};
 	volatile uint32_t *const corners = indices + INDEX_BYTES / 4;
 	for (uint32_t i = 0; i < OVER_VERTICES; i++)
 		for (uint32_t k = 0; k < 4; k++)
-			corners[i * 4 + k] = float_word(over[i][k]);
+			corners[i * 4 + k] = float_word(square[i][k]);
 	xsdk_gpu_invalidate(xsdk_gpu_address(indices), INDEX_BYTES + OVER_BYTES);
 	for (uint32_t i = 0; i < 256; i++) {
 		const float turn = (float)i * (6.2831853f / 256.0f);
