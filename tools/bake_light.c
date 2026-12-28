@@ -276,17 +276,20 @@ void light_shade(void)
 	}
 }
 
+float light_cover_low[3];
+float light_cover_high[3];
+
 uint16_t *light_shadow(PackHeader *header, Vec3 sun, uint32_t width, uint32_t height)
 {
 	const Vec3 across = vec3_normalize(vec3_cross(vec3(0.0f, 1.0f, 0.0f), sun));
 	const Vec3 up = vec3_cross(sun, across);
-	// The picture covers what casts a shadow on and about the set, and the set's ground.
+	// The picture covers what casts a shadow inside the box it was given, and the ground there, low and high.
 	float low[3] = { 1e30f, 1e30f, 1e30f };
 	float high[3] = { -1e30f, -1e30f, -1e30f };
-	const float reach_x = 96.0f;
-	const float reach_z = 101.0f;
-	const float cx = 512.0f;
-	const float cz = 512.0f;
+	const float reach_x = (light_cover_high[0] - light_cover_low[0]) * 0.5f;
+	const float reach_z = (light_cover_high[2] - light_cover_low[2]) * 0.5f;
+	const float cx = (light_cover_high[0] + light_cover_low[0]) * 0.5f;
+	const float cz = (light_cover_high[2] + light_cover_low[2]) * 0.5f;
 	for (uint32_t i = 0; i < gathered_count + 1; i++) {
 		float corners[9];
 		if (i < gathered_count) {
@@ -295,8 +298,8 @@ uint16_t *light_shadow(PackHeader *header, Vec3 sun, uint32_t width, uint32_t he
 			memcpy(corners, gathered[i], sizeof corners);
 		} else {
 			// The ground's own corners: two triangles' worth, as three of the four and the fourth thrice.
-			const float ground[9] = { cx - reach_x, set_ground, cz - reach_z, cx + reach_x, set_ground, cz - reach_z,
-				cx + reach_x, set_ground, cz + reach_z };
+			const float ground[9] = { cx - reach_x, light_cover_low[1], cz - reach_z, cx + reach_x, light_cover_low[1], cz - reach_z,
+				cx + reach_x, light_cover_low[1], cz + reach_z };
 			memcpy(corners, ground, sizeof corners);
 		}
 		bool inside = true;
@@ -313,7 +316,15 @@ uint16_t *light_shadow(PackHeader *header, Vec3 sun, uint32_t width, uint32_t he
 			}
 		}
 	}
-	const Vec3 fourth = vec3(cx - reach_x, set_ground, cz + reach_z);
+	for (uint32_t k = 0; k < 4; k++) {
+		const Vec3 at = vec3(k % 2 ? cx + reach_x : cx - reach_x, light_cover_high[1], k / 2 ? cz + reach_z : cz - reach_z);
+		const float in_light[3] = { vec3_dot(at, across), vec3_dot(at, up), vec3_dot(at, sun) };
+		for (uint32_t c = 0; c < 3; c++) {
+			low[c] = fminf(low[c], in_light[c]);
+			high[c] = fmaxf(high[c], in_light[c]);
+		}
+	}
+	const Vec3 fourth = vec3(cx - reach_x, light_cover_low[1], cz + reach_z);
 	const float fourth_in_light[3] = { vec3_dot(fourth, across), vec3_dot(fourth, up), vec3_dot(fourth, sun) };
 	for (uint32_t c = 0; c < 3; c++) {
 		low[c] = fminf(low[c], fourth_in_light[c]);

@@ -52,6 +52,16 @@ grid() {
 	local count spread keep kind
 	count=$(awk -v r="$reach" -v c="$cell" 'BEGIN { printf "%d", 2 * r / c + 0.5 }')
 	spread=$(awk -v r="$reach" -v k="$STRETCH" 'BEGIN { printf "%.1f", (r + 40) * k }')
+	# A grid the last survey made of the same place in the same way is kept: reading the scan takes a quarter of an
+	# hour.
+	local stamp="$name $reach $cell $which $fine $fill $lat $lon"
+	if [ -f "$out/$name.stamp" ] && [ "$(cat "$out/$name.stamp")" = "$stamp" ] && [ -f "$out/$name.bin" ] &&
+		[ "$(stat -c %s "$out/$name.bin")" -eq $((count * count * 4)) ]; then
+		echo "survey: $name, kept from the last survey"
+		echo "grid $name $reach $cell $count" >> "$out/survey.txt"
+		return
+	fi
+	pdal_ready
 	if [ "$which" = ground ]; then
 		keep='Classification == 2'
 		kind=mean
@@ -99,19 +109,31 @@ JSON
 		echo "::error::$name.bin is $bytes bytes, not $count squared floats"
 		exit 1
 	fi
+	echo "$stamp" > "$out/$name.stamp"
 	echo "grid $name $reach $cell $count" >> "$out/survey.txt"
 }
 
-# photo <name> <reach> <pixels> <bands>: 0, 1, 2 are red, green, blue and 3 near infrared.
+# photo <name> <reach> <pixels> <bands>: 0, 1, 2 are red, green, blue and 3 near infrared. Asked for in the web's
+# Mercator, in which a square on the ground is all but a square, and as many pixels down as keep them square: the
+# server widens whatever it is asked for to the shape of the picture, so in degrees it sent a fifth more from
+# north to south than was asked.
 photo() {
 	local name=$1 reach=$2 pixels=$3 bands=$4
-	local box
-	box=$(awk -v lat="$lat" -v lon="$lon" -v r="$reach" -v a="$LAT_METRES" -v o="$LON_METRES" \
-		'BEGIN { printf "%.7f,%.7f,%.7f,%.7f", lon - r / o, lat - r / a, lon + r / o, lat + r / a }')
+	local box down
+	box=$(awk -v lat="$lat" -v lon="$lon" -v r="$reach" -v a="$LAT_METRES" -v o="$LON_METRES" -v p="$pixels" '
+		function my(deg) { return 6378137 * log(sin(pi / 4 + deg * pi / 360) / cos(pi / 4 + deg * pi / 360)) }
+		BEGIN {
+			pi = atan2(0, -1)
+			x0 = 6378137 * (lon - r / o) * pi / 180; x1 = 6378137 * (lon + r / o) * pi / 180
+			y0 = my(lat - r / a); y1 = my(lat + r / a)
+			printf "%.3f,%.3f,%.3f,%.3f %d", x0, y0, x1, y1, p * (y1 - y0) / (x1 - x0) + 0.5
+		}')
+	down=${box#* }
+	box=${box% *}
 	echo "survey: $name, $pixels pixels a side"
 	curl -fsS --retry 8 --retry-delay 15 --retry-all-errors --max-time 600 -A "$AGENT" -G "$NAIP" \
-		--data-urlencode "bbox=$box" --data-urlencode bboxSR=4326 --data-urlencode imageSR=4326 \
-		--data-urlencode "size=$pixels,$pixels" --data-urlencode format=jpg --data-urlencode compressionQuality=92 \
+		--data-urlencode "bbox=$box" --data-urlencode bboxSR=3857 --data-urlencode imageSR=3857 \
+		--data-urlencode "size=$pixels,$down" --data-urlencode format=jpg --data-urlencode compressionQuality=92 \
 		--data-urlencode "bandIds=$bands" --data-urlencode interpolation=RSP_BilinearInterpolation \
 		--data-urlencode f=image -o "$out/$name.jpg"
 	if [ "$(head -c 2 "$out/$name.jpg" | od -An -tx1 | tr -d ' ')" != ffd8 ]; then
@@ -121,9 +143,15 @@ photo() {
 	echo "photo $name $reach $pixels" >> "$out/survey.txt"
 }
 
-docker pull -q "$PDAL"
-docker run --rm "$PDAL" pdal --version
-# Near: the ground a player can be on and a little round it, as fine as the scan goes. Far: what stands round
+# PDAL is fetched when the first grid needs it.
+pdal_fetched=
+pdal_ready() {
+	[ -z "$pdal_fetched" ] || return 0
+	docker pull -q "$PDAL"
+	docker run --rm "$PDAL" pdal --version
+	pdal_fetched=1
+}
+
 # Near: the ground a player can be on and a little round it, as fine as the scan goes. Far: what stands round
 # about, a metre a cell. The ground alone, for the land, as far as the world reaches.
 grid top_near 512 0.5 all 0.3 2

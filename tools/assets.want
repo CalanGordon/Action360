@@ -87,3 +87,10 @@ model dry_branches_medium_01 1k
 model weed_plant_02 1k
 model grass_bermuda_01 1k
 model flower_gazania 1k
+
+# The trees of the real map, set where the laser scan finds one
+model tree_small_02 1k
+model island_tree_02 1k
+
+# The sky: a photograph of all of it, with its light already brought into a screen's range
+sky kloofendal_48d_partly_cloudy_puresky 8k

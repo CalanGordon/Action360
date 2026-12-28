@@ -2,7 +2,7 @@
 // Nothing here calls xsdk, so tests/host_test.c runs all of it on the build's machine, and tools/bake.c makes the
 // land there, where a second of arithmetic costs a second and not the console's half a minute.
 //
-// The two radii. Inside the near radius the ground is drawn at its finest, a corner a metre; past it each level of
+// The two radii. Inside the near radius the ground is drawn at its finest, a corner four metres; past it each level of
 // detail is twice as coarse and reaches about twice as far. No level ever switches: over the last stretch of its
 // reach each corner slides, by its distance from the eye alone, to where the next level has it, so two levels meet
 // in the same shape and nothing pops or opens (the method is known as CDLOD, continuous distance-dependent level of
@@ -17,42 +17,33 @@
 #include "vecmath.h"
 
 enum {
-	// The map is a square of cells a metre across, a height at each corner.
+	// The map is a square of cells four metres across, a height at each corner: 4,096 m a side.
 	WORLD_CELLS = 1024,
 	WORLD_SAMPLES = WORLD_CELLS + 1,
 	// The heights as the build bakes them: 16 bits each, big-endian, in steps of 1/256 m over the sea.
 	WORLD_HEIGHT_STEPS = 256,
 	WORLD_HEIGHTS_BYTES = WORLD_SAMPLES * WORLD_SAMPLES * 2,
-	// A piece of ground is a square of 16 by 16 cells of its level: a metre each at level 0, twice that a level up.
+	// A piece of ground is a square of 16 by 16 cells of its level: four metres each at level 0, twice that a level up.
 	WORLD_PIECE_CELLS = 16,
 	WORLD_PIECE_SIDE = WORLD_PIECE_CELLS + 1,
 	WORLD_PIECE_CORNERS = WORLD_PIECE_SIDE * WORLD_PIECE_SIDE,
-	// Level 0's pieces are 16 m across, 64 by 64 of them; level 6 is the whole map in one.
+	// Level 0's pieces are 64 m across, 64 by 64 of them; level 6 is the whole map in one.
 	WORLD_LEVELS = 7,
 	WORLD_FINEST_PIECES = WORLD_CELLS / WORLD_PIECE_CELLS,
 	// A frame's pieces, at the most.
 	WORLD_PATCHES_MAX = 4096,
-	// The pictures of the whole map, a texel two metres.
-	WORLD_MAP_TEXELS = 512,
 	// A patch is a whole piece, or one of its quarters, 1 + (x half) + 2 * (z half).
 	WORLD_PART_WHOLE = 0,
 	WORLD_PARTS = 5,
 };
 
-// The set: the small town the game is tried out on, a rectangle in the middle of the map, level, with a stub of its
-// main street running out of it east and west. The land is level round it at WORLD_SET_GROUND, and under the set
-// and the stubs it lies WORLD_SET_SINK lower, where the set's own streets and yards (tools/bake_set.c) cover it.
-#define WORLD_SET_X 512.0f
-#define WORLD_SET_Z 512.0f
-#define WORLD_SET_HALF_X 80.0f
-#define WORLD_SET_HALF_Z 86.0f
-#define WORLD_SET_STUB 12.0f
-#define WORLD_SET_STUB_HALF 8.0f
-#define WORLD_SET_GROUND 40.0f
-#define WORLD_SET_SINK 1.0f
+// A cell's side and the map's, metres. The map is the real block round 4111 Boulder Highway, Las Vegas, at its
+// middle, x east and z south, with what lies round it for a kilometre and more (tools/bake_city.c).
+#define WORLD_CELL 4.0f
+#define WORLD_SIZE ((float)WORLD_CELLS * WORLD_CELL)
 
-// The unit vector to the sun, a third of the way up the sky. The build bakes the land's shadows for it, so it
-// stands still for now.
+// The unit vector to the sun, a third of the way up the sky in the south-east: a morning. The build bakes the
+// shadows for it, so it stands still for now.
 #define WORLD_SUN_X 0.660f
 #define WORLD_SUN_Y 0.469f
 #define WORLD_SUN_Z 0.587f
@@ -70,7 +61,7 @@ typedef struct {
 	WorldSpan *spans[WORLD_LEVELS];
 	// The longest way across a piece's box at each level.
 	float across[WORLD_LEVELS];
-	// Where a player starts: on gentle land near the middle.
+	// The map's middle, on the ground.
 	Vec3 spawn;
 } World;
 
@@ -103,19 +94,11 @@ static inline uint32_t world_pieces(uint32_t level)
 
 // On the build's machine (tools/bake.c, tests/host_test.c)
 
-// The land, WORLD_SAMPLES squared heights in metres; NULL if memory ran out. The caller frees it.
+// A land to try the code on, WORLD_SAMPLES squared heights in metres: rolling ground, not the game's. NULL if memory
+// ran out. The caller frees it.
 float *world_make_land(void);
 // The heights as the app embeds them, WORLD_HEIGHTS_BYTES of them.
 void world_pack_heights(const float *land, uint8_t *packed);
-// Whether a place is on the set or its street's stubs, where the land lies sunk under the set's own ground.
-bool world_set_sunk(float x, float z);
-// The pictures of the whole map, WORLD_MAP_TEXELS squared each, 0xAARRGGBB. normals: the ground's normal, x in red
-// and z in green, how much of the sky it sees in blue, and how stony it is in alpha. colours: what the sand's own
-// colour is multiplied by, 128 for 1, and in alpha how much of the sun it sees, 0 in the shadow of a hill. False if
-// memory ran out.
-bool world_paint(const float *land, uint32_t *normals, uint32_t *colours);
-// Halves a square picture of side texels into smaller, which must hold side / 2 squared.
-void world_halve(const uint32_t *picture, uint32_t side, uint32_t *smaller);
 
 // On both
 

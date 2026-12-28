@@ -28,7 +28,7 @@ count=0
 : >"$TMP/wants.txt"
 while read -r kind name size; do
 	case "$kind" in
-	texture | model) ;;
+	texture | model | sky) ;;
 	*) continue ;;
 	esac
 	api "files/$name" "$TMP/files_$name.json" || die "Poly Haven has no files for $name"
@@ -74,6 +74,9 @@ function run(argv) {
 				if (of)
 					add('textures/' + name + '/' + map + '.jpg', of);
 			}
+		} else if (kind === 'sky') {
+			// The whole sky as one picture a screen can show.
+			add('skies/' + name + '/sky.jpg', all.tonemapped);
 		} else {
 			const gltf = all.gltf && all.gltf[size] && all.gltf[size].gltf;
 			if (!gltf)

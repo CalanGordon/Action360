@@ -77,44 +77,13 @@ static float saturate(float x)
 	return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x;
 }
 
-static float smooth(float from, float to, float x)
-{
-	const float t = saturate((x - from) / (to - from));
-	return t * t * (3.0f - 2.0f * t);
-}
+// A land to try the code on
 
-// The valley
-
-bool world_set_sunk(float x, float z)
-{
-	const float u = fabsf(x - WORLD_SET_X);
-	const float v = fabsf(z - WORLD_SET_Z);
-	return (u <= WORLD_SET_HALF_X && v <= WORLD_SET_HALF_Z) ||
-		(u <= WORLD_SET_HALF_X + WORLD_SET_STUB && v <= WORLD_SET_STUB_HALF);
-}
-
-// The land's height at a corner, metres. A desert valley: level where the set stands, with the set's own ground a
-// little under it for the set's streets and yards to cover; rolling gently round about; and mountains that ring
-// the map and stand highest at its edge, so the edge is the skyline and nothing is seen past it.
+// The land's height at a place, metres: ground that rolls gently, for tests/host_test.c. The game's own land is
+// the real ground the build measured (tools/bake_city.c), and comes to the app baked.
 static float land_height(float x, float z)
 {
-	if (world_set_sunk(x, z))
-		return WORLD_SET_GROUND - WORLD_SET_SINK;
-	const float half = (float)WORLD_CELLS / 2.0f;
-	const float u = x - WORLD_SET_X;
-	const float v = z - WORLD_SET_Z;
-	const float past_x = fabsf(u) - (WORLD_SET_HALF_X + WORLD_SET_STUB);
-	const float past_z = fabsf(v) - WORLD_SET_HALF_Z;
-	const float out_x = past_x > 0.0f ? past_x : 0.0f;
-	const float out_z = past_z > 0.0f ? past_z : 0.0f;
-	const float wild = smooth(18.0f, 120.0f, sqrtf(out_x * out_x + out_z * out_z));
-	const float roll = 2.4f * fbm(x / 95.0f, z / 95.0f, 4, 11, 0) + 0.45f * fbm(x / 19.0f, z / 19.0f, 3, 51, 0);
-	const float away = sqrtf((x - half) * (x - half) + (z - half) * (z - half)) / half;
-	const float rise = smooth(0.50f, 1.02f, away + 0.10f * fbm(x / 170.0f, z / 170.0f, 3, 23, 0));
-	const float crest = 1.0f - fabsf(fbm(x / 150.0f, z / 150.0f, 4, 37, 0));
-	const float foothills = smooth(0.30f, 0.72f, away) * 7.0f * (0.5f + 0.5f * fbm(x / 60.0f, z / 60.0f, 4, 77, 0));
-	const float mountains = rise * rise * (55.0f + 115.0f * crest * crest);
-	return WORLD_SET_GROUND + wild * (roll + foothills + mountains);
+	return 40.0f + 9.0f * fbm(x / 420.0f, z / 420.0f, 4, 11, 0) + 1.2f * fbm(x / 70.0f, z / 70.0f, 3, 51, 0);
 }
 
 static float sample(const float *heights, uint32_t x, uint32_t z)
@@ -125,6 +94,8 @@ static float sample(const float *heights, uint32_t x, uint32_t z)
 static float bilinear(const float *heights, float x, float z)
 {
 	const float limit = (float)WORLD_CELLS;
+	x *= 1.0f / WORLD_CELL;
+	z *= 1.0f / WORLD_CELL;
 	x = x < 0.0f ? 0.0f : x > limit ? limit : x;
 	z = z < 0.0f ? 0.0f : z > limit ? limit : z;
 	uint32_t ix = (uint32_t)x;
@@ -151,7 +122,7 @@ float *world_make_land(void)
 		return NULL;
 	for (uint32_t z = 0; z < WORLD_SAMPLES; z++)
 		for (uint32_t x = 0; x < WORLD_SAMPLES; x++)
-			land[(size_t)z * WORLD_SAMPLES + x] = land_height((float)x, (float)z);
+			land[(size_t)z * WORLD_SAMPLES + x] = land_height((float)x * WORLD_CELL, (float)z * WORLD_CELL);
 	return land;
 }
 
@@ -168,123 +139,6 @@ void world_pack_heights(const float *land, uint8_t *packed)
 	}
 }
 
-// The pictures
-
-static uint32_t pack(float red, float green, float blue, float alpha)
-{
-	const uint32_t r = (uint32_t)(saturate(red) * 255.0f + 0.5f);
-	const uint32_t g = (uint32_t)(saturate(green) * 255.0f + 0.5f);
-	const uint32_t b = (uint32_t)(saturate(blue) * 255.0f + 0.5f);
-	const uint32_t a = (uint32_t)(saturate(alpha) * 255.0f + 0.5f);
-	return a << 24 | r << 16 | g << 8 | b;
-}
-
-// How much of the sun a place sees, 0 to 1: how far the sun stands over the highest ground toward it, soft over a
-// little, as the sun is a disc and a texel is a metre.
-static float sun_seen(const float *heights, float x, float z)
-{
-	const float flat = sqrtf(WORLD_SUN_X * WORLD_SUN_X + WORLD_SUN_Z * WORLD_SUN_Z);
-	const float step_x = WORLD_SUN_X / flat;
-	const float step_z = WORLD_SUN_Z / flat;
-	const float sun_rise = WORLD_SUN_Y / flat;
-	const float here = bilinear(heights, x, z);
-	float highest = -1e9f;
-	for (float away = 1.5f; away < 700.0f; away *= 1.06f) {
-		const float rise = (bilinear(heights, x + step_x * away, z + step_z * away) - here) / away;
-		highest = rise > highest ? rise : highest;
-	}
-	return smooth(-0.02f, 0.07f, sun_rise - highest);
-}
-
-// How much of the sky a place sees, 0 to 1: less in a hollow or at the foot of a slope.
-static float sky_seen(const float *heights, float x, float z)
-{
-	enum {
-		TURNS = 8,
-		STEPS = 7,
-	};
-	static const float reaches[STEPS] = { 2.0f, 4.0f, 7.0f, 12.0f, 20.0f, 33.0f, 55.0f };
-	const float here = bilinear(heights, x, z);
-	float seen = 0.0f;
-	for (uint32_t turn = 0; turn < TURNS; turn++) {
-		const float angle = ((float)turn + 0.5f) * (6.2831853f / (float)TURNS);
-		const float step_x = cosf(angle);
-		const float step_z = sinf(angle);
-		float highest = 0.0f;
-		for (uint32_t step = 0; step < STEPS; step++) {
-			const float away = reaches[step];
-			const float rise = (bilinear(heights, x + step_x * away, z + step_z * away) - here) / away;
-			highest = rise > highest ? rise : highest;
-		}
-		seen += 1.0f - highest / sqrtf(1.0f + highest * highest);
-	}
-	return seen / (float)TURNS;
-}
-
-bool world_paint(const float *land, uint32_t *normals, uint32_t *colours)
-{
-	const size_t samples = (size_t)WORLD_SAMPLES * WORLD_SAMPLES;
-	float *const heights = malloc(samples * sizeof(float));
-	if (!heights)
-		return false;
-	// The set's ground as the set's own streets and yards fill it, so its sunk floor shades nothing round it.
-	for (uint32_t z = 0; z < WORLD_SAMPLES; z++)
-		for (uint32_t x = 0; x < WORLD_SAMPLES; x++) {
-			const size_t i = (size_t)z * WORLD_SAMPLES + x;
-			heights[i] = world_set_sunk((float)x, (float)z) ? WORLD_SET_GROUND : land[i];
-		}
-	const float texel = (float)WORLD_CELLS / (float)WORLD_MAP_TEXELS;
-	for (uint32_t j = 0; j < WORLD_MAP_TEXELS; j++) {
-		for (uint32_t i = 0; i < WORLD_MAP_TEXELS; i++) {
-			const float x = ((float)i + 0.5f) * texel;
-			const float z = ((float)j + 0.5f) * texel;
-			const float lean_x = (bilinear(heights, x + texel, z) - bilinear(heights, x - texel, z)) / (2.0f * texel);
-			const float lean_z = (bilinear(heights, x, z + texel) - bilinear(heights, x, z - texel)) / (2.0f * texel);
-			const Vec3 normal = vec3_normalize(vec3(-lean_x, 1.0f, -lean_z));
-			const float patchy = fbm(x / 70.0f, z / 70.0f, 3, 71, 0);
-			// Stony where it is steep, and in patches on the flat.
-			const float steep = smooth(0.05f, 0.20f, (1.0f - normal.y) * (1.0f + 0.5f * patchy));
-			const float patches = 0.55f * smooth(0.15f, 0.55f, fbm(x / 41.0f, z / 41.0f, 3, 83, 0));
-			const float stony = steep > patches ? steep : patches;
-			// The sand's own colour drifts a little over the valley, paler here and redder there; by the set it is
-			// the picture's own, as the set's ground is.
-			const float u = fabsf(x - WORLD_SET_X) - (WORLD_SET_HALF_X + WORLD_SET_STUB);
-			const float v = fabsf(z - WORLD_SET_Z) - WORLD_SET_HALF_Z;
-			const float out_u = u > 0.0f ? u : 0.0f;
-			const float out_v = v > 0.0f ? v : 0.0f;
-			const float wild = smooth(10.0f, 90.0f, sqrtf(out_u * out_u + out_v * out_v));
-			const float pale = 1.0f + wild * 0.14f * fbm(x / 130.0f, z / 130.0f, 3, 91, 0);
-			const float red = wild * 0.07f * patchy;
-			const size_t at = (size_t)j * WORLD_MAP_TEXELS + i;
-			normals[at] = pack(normal.x * 0.5f + 0.5f, normal.z * 0.5f + 0.5f, sky_seen(heights, x, z), stony);
-			colours[at] = pack(0.5f * pale * (1.0f + red), 0.5f * pale, 0.5f * pale * (1.0f - red),
-				sun_seen(heights, x, z));
-		}
-	}
-	free(heights);
-	return true;
-}
-
-void world_halve(const uint32_t *picture, uint32_t side, uint32_t *smaller)
-{
-	const uint32_t half = side / 2;
-	for (uint32_t j = 0; j < half; j++) {
-		for (uint32_t i = 0; i < half; i++) {
-			const uint32_t a = picture[(size_t)(j * 2) * side + i * 2];
-			const uint32_t b = picture[(size_t)(j * 2) * side + i * 2 + 1];
-			const uint32_t c = picture[(size_t)(j * 2 + 1) * side + i * 2];
-			const uint32_t d = picture[(size_t)(j * 2 + 1) * side + i * 2 + 1];
-			uint32_t texel = 0;
-			for (uint32_t shift = 0; shift < 32; shift += 8) {
-				const uint32_t sum =
-					(a >> shift & 0xFF) + (b >> shift & 0xFF) + (c >> shift & 0xFF) + (d >> shift & 0xFF);
-				texel |= ((sum + 2) / 4) << shift;
-			}
-			smaller[(size_t)j * half + i] = texel;
-		}
-	}
-}
-
 // The world as the app holds it
 
 float world_height(const World *world, float x, float z)
@@ -294,7 +148,8 @@ float world_height(const World *world, float x, float z)
 
 static void find_spawn(World *world)
 {
-	world->spawn = vec3(WORLD_SET_X, WORLD_SET_GROUND, WORLD_SET_Z);
+	const float middle = WORLD_SIZE / 2.0f;
+	world->spawn = vec3(middle, bilinear(world->heights, middle, middle), middle);
 }
 
 bool world_create(World *world, const uint8_t *packed)
@@ -349,7 +204,7 @@ bool world_create(World *world, const uint8_t *packed)
 	}
 	for (uint32_t level = 0; level < WORLD_LEVELS; level++) {
 		const uint32_t pieces = world_pieces(level);
-		const float side = (float)(WORLD_PIECE_CELLS << level);
+		const float side = (float)(WORLD_PIECE_CELLS << level) * WORLD_CELL;
 		float longest = 0.0f;
 		for (uint32_t i = 0; i < pieces * pieces; i++) {
 			const float tall = world->spans[level][i].high - world->spans[level][i].low;
@@ -471,7 +326,7 @@ typedef struct {
 
 static Box piece_box(const World *world, uint32_t level, uint32_t x, uint32_t z)
 {
-	const float side = (float)(WORLD_PIECE_CELLS << level);
+	const float side = (float)(WORLD_PIECE_CELLS << level) * WORLD_CELL;
 	const WorldSpan span = world->spans[level][z * world_pieces(level) + x];
 	return (Box){ (float)x * side, (float)(x + 1) * side, span.low, span.high, (float)z * side, (float)(z + 1) * side };
 }
@@ -696,7 +551,7 @@ bool world_check(const World *world, const WorldRanges *ranges, Vec3 eye, const 
 					continue;
 				const uint32_t x = ((uint32_t)patch->x * WORLD_PIECE_CELLS + i) * step;
 				const uint32_t z = ((uint32_t)patch->z * WORLD_PIECE_CELLS + j) * step;
-				const Vec3 corner = vec3((float)x, sample(world->heights, x, z), (float)z);
+				const Vec3 corner = vec3((float)x * WORLD_CELL, sample(world->heights, x, z), (float)z * WORLD_CELL);
 				const float slid = world_slide(ranges, patch->level, vec3_length(vec3_sub(corner, eye)));
 				// The finest pieces this corner touches to either side along an edge: the one before it and the one
 				// after, which are the same piece when the corner isn't on a line between two.

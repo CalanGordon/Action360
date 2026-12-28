@@ -1,4 +1,4 @@
-// The set as the build packs it and the console reads it: one block of bytes, scene.bin, built into the .xex
+// The map as the build packs it and the console reads it: one block of bytes, scene.bin, beside the .xex
 // (src/assets.c). tools/bake.c writes it on GitHub's machine; src/scene.c reads it where it lies. Every table is rows
 // of 32-bit words, whole numbers or floats, big-endian as the console's CPU holds them, and every "_at" is a count of
 // bytes from the block's start.
@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 enum {
-	PACK_MAGIC = 0x41435405,
+	PACK_MAGIC = 0x41435406,
 	// A vertex: its place (three floats), its marks (four bytes: how much sky it sees, how it sways in wind, soot, and
 	// one spare), its normal and its tangent (four signed bytes each, the tangent's fourth the bitangent's sign), and
 	// its place on its picture (two floats). src/shaders/object.vert reads them in this order.
@@ -16,12 +16,15 @@ enum {
 	PACK_NONE = 0xFFFFFFFFu,
 	// A draw takes this many indices at the most (xsdk's include/xsdk/gpu.h), so a part holds no more.
 	PACK_PART_INDICES_MAX = 65535,
+	PACK_BORDER_MAX = 32,
 };
 
-// Texture formats: 4 by 4 blocks of 16-bit words, big-endian here.
+// Texture formats. The first two are 4 by 4 blocks of 16-bit words, big-endian here; the third is a 32-bit word a
+// texel, 0xAARRGGBB, big-endian.
 enum {
 	PACK_DXT1,
 	PACK_DXT5,
+	PACK_ARGB8,
 };
 
 // What a material is, as bits.
@@ -44,8 +47,8 @@ enum {
 	PACK_LOOSE = 2,
 	// Sways in the wind by its vertices' marks.
 	PACK_SWAYS = 4,
-	// A piece of the set's own ground.
-	PACK_GROUND = 8,
+	// Something that stands outside the border: drawn in its one, plain form however near.
+	PACK_BACKDROP = 8,
 };
 
 typedef struct {
@@ -171,25 +174,34 @@ typedef struct {
 	// shading itself.
 	float shadow_bias;
 	float shadow_lift;
-	// The set's own ground, for what drives on it: surface_columns by surface_rows heights, a byte each, rows from
-	// the low z, a cell apart from (surface_x, surface_z). A height is surface_low + byte * surface_step metres; 255
-	// is where the set has no ground and the land's own (src/world.h) is the ground.
-	uint32_t surface_columns;
-	uint32_t surface_rows;
-	uint32_t surface_at;
-	float surface_x;
-	float surface_z;
-	float surface_cell;
-	float surface_low;
-	float surface_step;
 	// The unit vector to the sun.
 	float sun[3];
 	// Where the tank starts, and the way it faces, radians from x towards z.
 	float start[3];
 	float start_yaw;
-	// The materials the ground itself is drawn with (src/shaders/ground.frag): open desert, and stonier desert.
-	uint32_t ground_material;
-	uint32_t ground_stony_material;
+	// The ground's pictures (src/shaders/ground.frag), each a texture's number. Two photographs from the air: one of
+	// all the world, one finer of the square of ground_near_side metres whose corner is at ground_near_first on
+	// both x and z. Over that same square, what the ground is made of: how much of it is concrete in red, sand in
+	// green and gravel in blue, the rest tarmac, and in alpha how much of the sky it sees. The four kinds' fine
+	// grain, tarmac's in red, then concrete's, sand's and gravel's in alpha, 0.5 for the kind's own average; and
+	// the normals of a fine grain for them all. A grain is laid ground_grain_metres across.
+	uint32_t ground_far;
+	uint32_t ground_near;
+	uint32_t ground_kinds;
+	uint32_t ground_grain;
+	uint32_t ground_lean;
+	float ground_near_first;
+	float ground_near_side;
+	float ground_grain_metres;
+	// The sky all the way round, its upper half and a little under the horizon: a texture's number. Its left edge
+	// looks along -z (north) and it turns east from there; its top row is straight up and its bottom row
+	// sky_under of a right angle under the horizon.
+	uint32_t sky;
+	float sky_under;
+	// The edge of the ground a player may be on: border_count corners, x and z, in order round it. Past it a clock
+	// runs, and at its end the player is put back at the start.
+	uint32_t border_count;
+	float border[PACK_BORDER_MAX][2];
 	PackTank tank;
 } PackHeader;
 

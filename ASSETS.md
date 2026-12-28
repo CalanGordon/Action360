@@ -85,3 +85,6 @@ This file is written by `mac/assets.sh` from `tools/assets.want`.
 | [Weed Plant 02](https://polyhaven.com/a/weed_plant_02) | model | Rob Tuytel, Rico Cilliers | 1.4 MB |
 | [Grass Bermuda 01](https://polyhaven.com/a/grass_bermuda_01) | model | Rico Cilliers | 0.9 MB |
 | [Flower Gazania](https://polyhaven.com/a/flower_gazania) | model | James Ray Cock, Jenelle van Heerden | 2.1 MB |
+| [Tree Small 02](https://polyhaven.com/a/tree_small_02) | model | Rico Cilliers | 94.7 MB |
+| [Island Tree 02](https://polyhaven.com/a/island_tree_02) | model | Rob Tuytel, Rico Cilliers | 42.4 MB |
+| [Kloofendal 48d Partly Cloudy (Pure Sky)](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky) | sky | Greg Zaal, Jarod Guest | 21.1 MB |

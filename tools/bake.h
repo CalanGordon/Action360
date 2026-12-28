@@ -211,6 +211,9 @@ bool light_blocked(Vec3 from, Vec3 direction, float reach);
 // Gives each vertex of the placed meshes how much of the sky it sees, and each other mesh the same by itself alone,
 // standing on flat ground.
 void light_shade(void);
+// The box of the world the sun's picture must cover: what casts a shadow in it, and its ground.
+extern float light_cover_low[3];
+extern float light_cover_high[3];
 // The sun's view: fills the header's shadow fields and returns the picture, width by height 16-bit depths.
 uint16_t *light_shadow(PackHeader *header, Vec3 sun, uint32_t width, uint32_t height);
 // How much of the sun a place sees through the shadow picture, 0 or 1, as the console's shaders work it out.
@@ -261,26 +264,15 @@ typedef struct {
 // Builds it where it stands, into a new mesh, which the caller finishes and places.
 Mesh *house_build(const House *house, const char *name);
 
-// The set's own ground as the console reads it for what drives on it: heights in steps of a 128th of a metre from
-// half a metre under set_ground, a byte each, 255 where the set has no ground; rows of columns, a cell apart, from
-// (first_x, first_z).
-typedef struct {
-	uint32_t columns;
-	uint32_t rows;
-	float first_x;
-	float first_z;
-	float cell;
-	uint8_t *heights;
-} SetSurface;
-extern SetSurface set_surface_grid;
-
-// The ground the set stands on, as the land has it: the same everywhere on the set.
+// The ground at the map's middle, as the land has it.
 extern float set_ground;
-// Builds everything that stands on the set and around it; height gives the land's height anywhere.
-void set_build(const char *assets, float (*height)(float x, float z), PackHeader *header);
-// The height of the set's own ground at a place on it, the streets being lower than the walks, or of the land where
-// the set has none: for placing things.
-float set_surface(float x, float z);
+// The map (bake_city.c). The land's heights from the survey, WORLD_SAMPLES squared of them, metres.
+void city_land(float *land);
+// Builds everything that stands on the map, the ground's pictures, the sky and the border; height gives the
+// land's height anywhere.
+void city_build(const char *assets, float (*height)(float x, float z), PackHeader *header);
+// The unit vector to the sun, which the sky's picture decides: after city_build.
+Vec3 city_sun(void);
 void tank_build(const char *assets, PackHeader *header);
 // Draws the tank's parts where they sit when it stands at a place, for the previews: each call is one mesh and its
 // rows.

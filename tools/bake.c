@@ -1,15 +1,15 @@
-// Bakes the world on the build's machine: the land's heights and the pictures of the whole map, the set with all
-// that stands on it, its light, and the tank. The app embeds what this writes (src/assets.c), so the console starts
-// by copying, not by working any of it out: its CPU is some thirty times slower than the build's.
+// Bakes the world on the build's machine: the land's heights, the map with all that stands on it, the ground's
+// pictures, the sky, the light, and the tank. The console starts by copying what this writes, not by working any
+// of it out: its CPU is some thirty times slower than the build's.
 //
-//   bake <assets> <folder> <previews>
+//   bake <assets> <folder> <previews> <survey> <osm.json> <border.txt>
 //
-// reads the textures and models the build fetched into <assets> (tools/assets.txt), writes heights.bin, normals.bin,
-// colours.bin and scene.bin into <folder>, and draws the set to preview_*.jpg in <previews>.
+// reads the textures and models the build fetched into <assets> (tools/assets.txt), and the real place as
+// tools/map/survey.sh measured it into <survey>, as OpenStreetMap draws it and with the border round it; writes
+// heights.bin, which the .xex holds, and scene.bin, which lies beside it, into <folder>; and draws the map to
+// preview_*.jpg in <previews>.
 //
-// Everything is written as the console reads it, big-endian. A map picture is all its levels, the largest first,
-// each half the side of the one before down to a single texel, each texel its bytes A, R, G, B. scene.bin is
-// src/pack.h's.
+// Everything is written as the console reads it, big-endian. scene.bin is src/pack.h's.
 
 #include "bake.h"
 
@@ -25,6 +25,8 @@ static float *land;
 static float land_at(float x, float z)
 {
 	const float limit = (float)WORLD_CELLS;
+	x *= 1.0f / WORLD_CELL;
+	z *= 1.0f / WORLD_CELL;
 	x = x < 0.0f ? 0.0f : x > limit ? limit : x;
 	z = z < 0.0f ? 0.0f : z > limit ? limit : z;
 	uint32_t ix = (uint32_t)x;
@@ -50,32 +52,6 @@ static void write_file(const char *folder, const char *name, const uint8_t *byte
 	if (fclose(file) != 0 || !written)
 		fail("writing %s failed", path);
 	printf("bake: %s, %zu bytes\n", path, size);
-}
-
-// The picture, which this halves in place down to its last level.
-static void write_picture(const char *folder, const char *name, uint32_t *picture, uint32_t side)
-{
-	size_t texels = 0;
-	for (uint32_t level = side; level > 0; level /= 2)
-		texels += (size_t)level * level;
-	uint8_t *const bytes = need(texels * 4);
-	uint32_t *const smaller = need((size_t)side * side / 4 * sizeof(uint32_t) + sizeof(uint32_t));
-	size_t at = 0;
-	for (uint32_t level = side; level > 0; level /= 2) {
-		for (size_t i = 0; i < (size_t)level * level; i++) {
-			bytes[at++] = (uint8_t)(picture[i] >> 24);
-			bytes[at++] = (uint8_t)(picture[i] >> 16);
-			bytes[at++] = (uint8_t)(picture[i] >> 8);
-			bytes[at++] = (uint8_t)picture[i];
-		}
-		if (level > 1) {
-			world_halve(picture, level, smaller);
-			memcpy(picture, smaller, (size_t)(level / 2) * (level / 2) * sizeof(uint32_t));
-		}
-	}
-	write_file(folder, name, bytes, at);
-	free(bytes);
-	free(smaller);
 }
 
 // The pack
@@ -263,18 +239,6 @@ static void write_pack(const char *folder, PackHeader *header, const uint16_t *s
 		put_words(header->materials_at + (size_t)m * sizeof(PackMaterial), &materials[m].record, sizeof(PackMaterial));
 	const size_t geometry_bytes = pack_bytes;
 
-	// The set's ground for what drives on it.
-	header->surface_columns = set_surface_grid.columns;
-	header->surface_rows = set_surface_grid.rows;
-	header->surface_x = set_surface_grid.first_x;
-	header->surface_z = set_surface_grid.first_z;
-	header->surface_cell = set_surface_grid.cell;
-	header->surface_low = set_ground - 0.5f;
-	header->surface_step = 1.0f / 128.0f;
-	const size_t surface_bytes = (size_t)set_surface_grid.columns * set_surface_grid.rows;
-	header->surface_at = (uint32_t)pack_grow(surface_bytes, 4);
-	memcpy(pack + header->surface_at, set_surface_grid.heights, surface_bytes);
-
 	const size_t shadow_texels = (size_t)header->shadow_width * header->shadow_height;
 	header->shadow_at = (uint32_t)pack_grow(shadow_texels * 2, 16);
 	for (size_t i = 0; i < shadow_texels; i++) {
@@ -305,48 +269,33 @@ static void write_pack(const char *folder, PackHeader *header, const uint16_t *s
 
 int main(int argc, char **argv)
 {
-	if (argc != 4 && argc != 7) {
-		fprintf(stderr, "usage: bake <assets> <folder> <previews> [<survey> <osm.json> <border.txt>]\n");
+	if (argc != 7) {
+		fprintf(stderr, "usage: bake <assets> <folder> <previews> <survey> <osm.json> <border.txt>\n");
 		return 2;
 	}
 	const char *const assets = argv[1];
 	const char *const folder = argv[2];
 	const char *const previews = argv[3];
-	const size_t map_texels = (size_t)WORLD_MAP_TEXELS * WORLD_MAP_TEXELS;
-	land = world_make_land();
-	if (!land)
-		fail("no memory for the land");
+	survey_load(argv[4], argv[5], argv[6]);
+	survey_preview(previews);
+	land = need((size_t)WORLD_SAMPLES * WORLD_SAMPLES * sizeof land[0]);
+	city_land(land);
 	uint8_t *const packed = need(WORLD_HEIGHTS_BYTES);
-	uint32_t *const normals = need(map_texels * sizeof(uint32_t));
-	uint32_t *const colours = need(map_texels * sizeof(uint32_t));
-	float highest = 0.0f;
-	for (size_t i = 0; i < (size_t)WORLD_SAMPLES * WORLD_SAMPLES; i++)
-		highest = land[i] > highest ? land[i] : highest;
-	printf("bake: the valley's mountains stand %.1f m at their highest; the set's ground is at %.1f m\n",
-		(double)highest, (double)WORLD_SET_GROUND);
 	world_pack_heights(land, packed);
-	if (!world_paint(land, normals, colours))
-		fail("no memory for the map's pictures");
 	write_file(folder, "heights.bin", packed, WORLD_HEIGHTS_BYTES);
-	write_picture(folder, "normals.bin", normals, WORLD_MAP_TEXELS);
-	write_picture(folder, "colours.bin", colours, WORLD_MAP_TEXELS);
 
 	PackHeader header;
 	memset(&header, 0, sizeof header);
-	set_build(assets, land_at, &header);
+	city_build(assets, land_at, &header);
 	tank_build(assets, &header);
 	light_gather();
 	light_shade();
-	const Vec3 sun = vec3_normalize(vec3(WORLD_SUN_X, WORLD_SUN_Y, WORLD_SUN_Z));
+	const Vec3 sun = city_sun();
 	header.sun[0] = sun.x;
 	header.sun[1] = sun.y;
 	header.sun[2] = sun.z;
-	uint16_t *const shadow = light_shadow(&header, sun, 2048, 1024);
+	uint16_t *const shadow = light_shadow(&header, sun, 2048, 2048);
 	write_pack(folder, &header, shadow);
 	preview_draw(previews, &header, shadow, land_at);
-	if (argc == 7) {
-		survey_load(argv[4], argv[5], argv[6]);
-		survey_preview(previews);
-	}
 	return 0;
 }

@@ -342,6 +342,8 @@ static void alpha_block(const uint8_t pixels[16][4], uint16_t words[4])
 
 static size_t level_bytes(uint32_t width, uint32_t height, uint32_t format)
 {
+	if (format == PACK_ARGB8)
+		return (size_t)width * height * 4;
 	const size_t blocks = (size_t)((width + 3) / 4) * ((height + 3) / 4);
 	return blocks * (format == PACK_DXT5 ? 16 : 8);
 }
@@ -355,6 +357,16 @@ static void put_word(uint8_t **at, uint16_t word)
 
 static void pack_level(const Picture *picture, uint32_t format, uint8_t **at)
 {
+	if (format == PACK_ARGB8) {
+		// A word a texel, 0xAARRGGBB, its high byte first.
+		for (size_t i = 0; i < (size_t)picture->width * picture->height; i++) {
+			const uint8_t *const from = picture->rgba + i * 4;
+			const uint8_t word[4] = { from[3], from[0], from[1], from[2] };
+			memcpy(*at, word, 4);
+			*at += 4;
+		}
+		return;
+	}
 	for (uint32_t by = 0; by < (picture->height + 3) / 4; by++) {
 		for (uint32_t bx = 0; bx < (picture->width + 3) / 4; bx++) {
 			uint8_t pixels[16][4];

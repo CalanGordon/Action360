@@ -185,6 +185,8 @@ jobs:
         with:
           path: survey
           key: survey-${{ hashFiles('tools/map/survey.sh', 'tools/map/place.txt') }}
+          # The last survey, if this one's script changed: the grids it made the same way are kept.
+          restore-keys: survey-
 
       - name: Survey the place from the air
         if: steps.survey.outputs.cache-hit != 'true'
@@ -217,7 +219,7 @@ jobs:
           ls "$src"/src/*.cpp | xargs -P 4 -I{} sh -c 'g++ -O2 -w -c "$1" -o "$2/$(basename "$1" .cpp).o"' _ {} "$obj"
           cc -std=gnu17 -O2 -w -Ithird_party/stb -c tools/stb_impl.c -o "$obj/stb_impl.o"
           cc -std=gnu17 -O2 -fopenmp -Wall -Wextra -isystem third_party/stb -I"$src/src" \
-            tools/bake.c tools/bake_base.c tools/bake_mesh.c tools/bake_gltf.c tools/bake_light.c tools/bake_set.c tools/bake_survey.c \
+            tools/bake.c tools/bake_base.c tools/bake_mesh.c tools/bake_gltf.c tools/bake_light.c tools/bake_city.c tools/bake_survey.c \
             tools/bake_house.c tools/bake_tank.c tools/bake_preview.c tools/json.c src/world.c \
             "$obj"/*.o -lstdc++ -lm -o "$RUNNER_TEMP/bake"
           mkdir -p baked previews

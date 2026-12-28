@@ -17,6 +17,8 @@ enum {
 };
 #define FIELD 0.96f
 #define NEAR 0.15f
+// What a photograph from the air is taken down by to stand for the colour of what it shows, its own daylight out.
+#define PHOTO_GAIN 0.62f
 
 typedef struct {
 	// Where it falls in clip space, and what it carries.
@@ -74,7 +76,7 @@ static Corner between(const Corner *a, const Corner *b, float t)
 static void shade(const Corner *at, const Look *look, float distance, float out[3])
 {
 	float texel[4];
-	picture_sample(distance < 30.0f ? look->picture : look->small, at->uv[0], at->uv[1], texel);
+	picture_sample(distance < 30.0f || look->picture->width > 2048 ? look->picture : look->small, at->uv[0], at->uv[1], texel);
 	Vec3 normal = vec3_normalize(vec3(at->normal[0], at->normal[1], at->normal[2]));
 	const Vec3 place = vec3(at->world[0], at->world[1], at->world[2]);
 	const Vec3 look_from = vec3_normalize(vec3_sub(view_eye, place));
@@ -233,34 +235,42 @@ static void draw_tank_part(const Mesh *mesh, const float rows[3][4])
 }
 
 // The land round the set, a corner every few metres, as sand.
+// The land under a photograph from the air: the finer one of the middle of the world, the coarser of the rest. The
+// photograph holds the day's own light, so it is taken down to stand for the ground's colour alone.
 static void draw_land(float (*height)(float x, float z))
 {
-	const PackMaterial *const material = &materials[pack->ground_material].record;
-	Look look = { &textures[material->colour].picture, &textures[material->colour].small, { 1.0f, 1.0f, 1.0f }, false,
-		false, false };
-	const float step = 4.0f;
-	const int32_t reach = 110;
-	for (int32_t j = -reach; j < reach; j++) {
-		for (int32_t i = -reach; i < reach; i++) {
-			Corner corners[4];
-			bool sunk = true;
-			for (uint32_t k = 0; k < 4; k++) {
-				const float x = WORLD_SET_X + step * (float)(i + (int32_t)(k == 2 || k == 3));
-				const float z = WORLD_SET_Z + step * (float)(j + (int32_t)(k == 1 || k == 2));
-				const float y = height(x, z);
-				const Vec3 normal = vec3_normalize(vec3(height(x - 1.0f, z) - height(x + 1.0f, z), 2.0f,
-					height(x, z - 1.0f) - height(x, z + 1.0f)));
-				sunk = sunk && world_set_sunk(x, z);
-				corners[k] = (Corner){ { 0 }, { x, y, z }, { normal.x, normal.y, normal.z },
-					{ x / material->metres, z / material->metres }, 1.0f, 0.0f };
-				to_clip(&corners[k]);
+	const float size = WORLD_SIZE;
+	for (uint32_t pass = 0; pass < 2; pass++) {
+		const float first = pass ? pack->ground_near_first : 0.0f;
+		const float side = pass ? pack->ground_near_side : size;
+		const float step = pass ? 4.0f : 16.0f;
+		const Picture *const picture = &textures[pass ? pack->ground_near : pack->ground_far].picture;
+		const Look look = { picture, picture, { PHOTO_GAIN, PHOTO_GAIN, PHOTO_GAIN }, false, false, false };
+		const int32_t count = (int32_t)(side / step);
+		for (int32_t j = 0; j < count; j++) {
+			for (int32_t i = 0; i < count; i++) {
+				const float x0 = first + step * (float)i, z0 = first + step * (float)j;
+				// The coarser photograph leaves the middle to the finer.
+				if (!pass && x0 >= pack->ground_near_first && z0 >= pack->ground_near_first &&
+					x0 + step <= pack->ground_near_first + pack->ground_near_side &&
+					z0 + step <= pack->ground_near_first + pack->ground_near_side)
+					continue;
+				Corner corners[4];
+				for (uint32_t k = 0; k < 4; k++) {
+					const float x = x0 + step * (float)(k == 2 || k == 3);
+					const float z = z0 + step * (float)(k == 1 || k == 2);
+					const float y = height(x, z);
+					const Vec3 normal = vec3_normalize(vec3(height(x - 2.0f, z) - height(x + 2.0f, z), 4.0f,
+						height(x, z - 2.0f) - height(x, z + 2.0f)));
+					corners[k] = (Corner){ { 0 }, { x, y, z }, { normal.x, normal.y, normal.z },
+						{ (x - first) / side, (z - first) / side }, 1.0f, 0.0f };
+					to_clip(&corners[k]);
+				}
+				const Corner one[3] = { corners[0], corners[1], corners[2] };
+				const Corner two[3] = { corners[0], corners[2], corners[3] };
+				clipped(one, &look);
+				clipped(two, &look);
 			}
-			if (sunk)
-				continue;
-			const Corner first[3] = { corners[0], corners[1], corners[2] };
-			const Corner second[3] = { corners[0], corners[2], corners[3] };
-			clipped(first, &look);
-			clipped(second, &look);
 		}
 	}
 }
@@ -324,20 +334,33 @@ void preview_draw(const char *folder, const PackHeader *header, const uint16_t *
 	sun = vec3(header->sun[0], header->sun[1], header->sun[2]);
 	colours = need((size_t)WIDE * HIGH * 3 * sizeof colours[0]);
 	depths = need((size_t)WIDE * HIGH * sizeof depths[0]);
-	const float cx = WORLD_SET_X;
-	const float cz = WORLD_SET_Z;
-	const float g = WORLD_SET_GROUND;
-	// From behind the tank down the main street; the whole set from the air; a court; a house's front; the yard;
-	// the tank close by; a burnt house; and from the desert.
-	shot(folder, "1_street", vec3(cx - 79.0f, g + 3.2f, cz + 1.5f), vec3(cx - 40.0f, g + 1.8f, cz), height);
-	shot(folder, "2_air", vec3(cx - 150.0f, g + 120.0f, cz + 170.0f), vec3(cx, g, cz + 5.0f), height);
-	shot(folder, "3_plan", vec3(cx + 0.5f, g + 230.0f, cz + 14.0f), vec3(cx, g, cz), height);
-	shot(folder, "4_court", vec3(cx - 44.0f, g + 1.7f, cz - 14.0f), vec3(cx - 46.0f, g + 1.6f, cz - 56.0f), height);
-	shot(folder, "5_house", vec3(cx - 22.0f, g + 1.7f, cz - 1.0f), vec3(cx - 27.0f, g + 2.0f, cz - 16.0f), height);
-	shot(folder, "6_tank", vec3(cx - 61.5f, g + 2.2f, cz + 6.5f), vec3(cx - 69.0f, g + 1.3f, cz), height);
-	shot(folder, "7_burnt", vec3(cx + 44.0f, g + 1.7f, cz + 1.0f), vec3(cx + 44.0f, g + 2.2f, cz - 20.0f), height);
-	shot(folder, "8_yard", vec3(cx - 44.0f, g + 2.5f, cz + 34.0f), vec3(cx - 62.0f, g + 0.8f, cz + 58.0f), height);
-	shot(folder, "9_desert", vec3(cx - 150.0f, g + 2.0f, cz - 60.0f), vec3(cx - 80.0f, g + 2.0f, cz - 20.0f), height);
+	const float m = WORLD_SIZE * 0.5f;
+	// Each a place to stand and a place to look at, both as metres east and south of the world's middle and up from the
+	// ground there. The first stands at the start.
+	static const struct {
+		const char *name;
+		float eye[3];
+		float target[3];
+	} shots[] = {
+		{ "1_start", { 0.0f, 1.8f, 0.0f }, { 56.0f, 25.0f, -36.0f } },
+		{ "2_air", { -420.0f, 320.0f, 480.0f }, { 40.0f, 0.0f, -40.0f } },
+		{ "3_plan", { 30.0f, 880.0f, -15.0f }, { 30.0f, 0.0f, -20.0f } },
+		{ "4_lot", { -90.0f, 1.8f, -40.0f }, { 55.0f, 14.0f, -30.0f } },
+		{ "5_garage", { 40.0f, 1.8f, -150.0f }, { 118.0f, 8.0f, -225.0f } },
+		{ "6_houses", { -120.0f, 1.8f, -215.0f }, { -82.0f, 3.0f, -277.0f } },
+		{ "7_highway", { 41.0f, 1.8f, 245.0f }, { -162.0f, 3.0f, 24.0f } },
+		{ "8_edge", { 300.0f, 1.8f, 0.0f }, { 420.0f, 2.0f, 10.0f } },
+		{ "9_far", { -250.0f, 60.0f, 300.0f }, { 300.0f, 10.0f, -300.0f } },
+	};
+	for (uint32_t s = 0; s < sizeof shots / sizeof shots[0]; s++) {
+		Vec3 eye = vec3(m + shots[s].eye[0], 0.0f, m + shots[s].eye[2]);
+		if (s == 0)
+			eye = vec3(header->start[0] - 9.0f, 0.0f, header->start[2] + 6.0f);
+		eye.y = height(eye.x, eye.z) + shots[s].eye[1];
+		const Vec3 target = vec3(m + shots[s].target[0], height(m + shots[s].target[0], m + shots[s].target[2]) +
+			shots[s].target[1], m + shots[s].target[2]);
+		shot(folder, shots[s].name, eye, target, height);
+	}
 	free(colours);
 	free(depths);
 }

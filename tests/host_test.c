@@ -37,75 +37,38 @@ static Mat4 view_clip(Vec3 eye, float yaw, float pitch)
 	return mat4_multiply(&perspective, &look);
 }
 
+// The land here is world_make_land's, rolling ground to try the code on: the game's own is the real ground, which
+// the build measures and bakes.
 static void check_land(const float *land, const World *world)
 {
-	// The mountains ring the map and stand highest at its edge, so the edge is the skyline.
-	bool edge_high = true;
-	for (uint32_t i = 0; i < WORLD_SAMPLES; i++) {
-		const size_t last = (size_t)WORLD_CELLS * WORLD_SAMPLES;
-		const float least = WORLD_SET_GROUND + 20.0f;
-		edge_high = edge_high && land[i] > least && land[last + i] > least && land[(size_t)i * WORLD_SAMPLES] > least &&
-			land[(size_t)i * WORLD_SAMPLES + WORLD_CELLS] > least;
-	}
-	check("the map's edge stands over the valley all round, so nothing is seen past it", edge_high);
 	float highest = 0.0f;
 	float lowest = 1e9f;
+	float lost = 0.0f;
 	for (size_t i = 0; i < (size_t)WORLD_SAMPLES * WORLD_SAMPLES; i++) {
 		highest = world->heights[i] > highest ? world->heights[i] : highest;
 		lowest = world->heights[i] < lowest ? world->heights[i] : lowest;
+		lost = fmaxf(lost, fabsf(world->heights[i] - land[i]));
 	}
-	(void)printf("the land runs from %.2f m to %.2f m; a player starts at %.1f, %.1f, %.1f\n", (double)lowest,
+	(void)printf("the land runs from %.2f m to %.2f m; the map's middle is at %.1f, %.1f, %.1f\n", (double)lowest,
 		(double)highest, (double)world->spawn.x, (double)world->spawn.y, (double)world->spawn.z);
-	check("the mountains stand between 100 m and 250 m at their highest, within what the baked heights hold",
-		highest > 100.0f && highest < 250.0f);
-	check("no ground lies under 30 m, so the baked heights lose none of it", lowest > 30.0f);
-	// The set's ground lies sunk under the set and level just outside it.
-	const float in = world_height(world, WORLD_SET_X + 10.0f, WORLD_SET_Z + 10.0f);
-	const float out = world_height(world, WORLD_SET_X, WORLD_SET_Z + WORLD_SET_HALF_Z + 6.0f);
-	check("the land lies sunk under the set and level beside it",
-		fabsf(in - (WORLD_SET_GROUND - WORLD_SET_SINK)) < 0.01f && fabsf(out - WORLD_SET_GROUND) < 0.01f);
-	bool never_over = true;
-	for (float x = WORLD_SET_X - 110.0f; x <= WORLD_SET_X + 110.0f; x += 0.5f)
-		for (float z = WORLD_SET_Z - 110.0f; z <= WORLD_SET_Z + 110.0f; z += 0.5f)
-			if (world_set_sunk(x, z) && world_height(world, x, z) > WORLD_SET_GROUND + 0.01f)
-				never_over = false;
-	check("the land never stands over the set's own ground", never_over);
+	check("the land lies within what the packed heights hold", lowest > 1.0f && highest < 250.0f);
+	check("packing the heights loses less than a centimetre of any", lost < 0.01f);
+	// A height is asked for in metres, though a cell is four of them.
+	const size_t corner = (size_t)300 * WORLD_SAMPLES + 200;
+	const float at_corner = world_height(world, 200.0f * WORLD_CELL, 300.0f * WORLD_CELL);
+	const float between = world_height(world, 200.5f * WORLD_CELL, 300.0f * WORLD_CELL);
+	check("a corner's height is the land's there, and halfway to the next is halfway between",
+		fabsf(at_corner - world->heights[corner]) < 0.001f &&
+			fabsf(between - (world->heights[corner] + world->heights[corner + 1]) * 0.5f) < 0.001f);
+	check("the map's middle is on the ground",
+		fabsf(world->spawn.y - world_height(world, WORLD_SIZE * 0.5f, WORLD_SIZE * 0.5f)) < 0.001f &&
+			world->spawn.x == WORLD_SIZE * 0.5f);
 	bool boxes = true;
 	for (uint32_t level = 0; level + 1 < WORLD_LEVELS; level++)
 		boxes = boxes && world->across[level] < world->across[level + 1];
 	check("each level's pieces are longer across than the level's below", boxes);
-}
-
-static void check_pictures(const float *land)
-{
-	const size_t map_texels = (size_t)WORLD_MAP_TEXELS * WORLD_MAP_TEXELS;
-	uint32_t *const normals = malloc(map_texels * sizeof(uint32_t));
-	uint32_t *const colours = malloc(map_texels * sizeof(uint32_t));
-	const bool painted = normals && colours && world_paint(land, normals, colours);
-	check("the pictures are painted", painted);
-	if (painted) {
-		size_t stony = 0;
-		size_t lit = 0;
-		size_t shaded = 0;
-		for (size_t i = 0; i < map_texels; i++) {
-			stony += (normals[i] >> 24) > 128;
-			lit += (colours[i] >> 24) > 200;
-			shaded += (colours[i] >> 24) < 50;
-		}
-		(void)printf("of the map %.0f%% is stony, %.0f%% sees the sun and %.1f%% is in a hill's shadow\n",
-			100.0 * (double)stony / (double)map_texels, 100.0 * (double)lit / (double)map_texels,
-			100.0 * (double)shaded / (double)map_texels);
-		check("some of the map is stony and some is sand", stony > map_texels / 50 && stony < map_texels * 9 / 10);
-		check("most of the map sees the sun and some of it is in shadow", lit > map_texels / 2 && shaded > 0);
-		// By the set the sand is the picture's own colour, as the set's own ground is.
-		const size_t by_set = (size_t)((WORLD_SET_Z + WORLD_SET_HALF_Z + 4.0f) * (float)WORLD_MAP_TEXELS / (float)WORLD_CELLS) *
-			WORLD_MAP_TEXELS + (size_t)(WORLD_SET_X * (float)WORLD_MAP_TEXELS / (float)WORLD_CELLS);
-		const uint32_t tint = colours[by_set];
-		check("by the set the sand keeps its own colour",
-			(tint >> 16 & 0xFF) >= 127 && (tint >> 16 & 0xFF) <= 129 && (tint & 0xFF) >= 127 && (tint & 0xFF) <= 129);
-	}
-	free(normals);
-	free(colours);
+	check("a finest piece is 64 m a side: its longest line is a little over that square's diagonal",
+		world->across[0] >= 64.0f * sqrtf(2.0f) - 0.01f && world->across[0] < 64.0f * sqrtf(2.0f) + 30.0f);
 }
 
 static void check_radii(const World *world)
@@ -142,7 +105,7 @@ static void check_radii(const World *world)
 		char first_why[160] = "";
 		for (uint32_t n = 0; n < EYES; n++) {
 			// Most eyes stand or fly over the map; some are high, and some are off it.
-			Vec3 eye = vec3(random_unit() * 1400.0f - 188.0f, 0.0f, random_unit() * 1400.0f - 188.0f);
+			Vec3 eye = vec3(random_unit() * 5600.0f - 752.0f, 0.0f, random_unit() * 5600.0f - 752.0f);
 			const float over = n % 4 == 0 ? random_unit() * 600.0f : n % 4 == 1 ? random_unit() * 40.0f : 1.7f;
 			eye.y = world_height(world, eye.x, eye.z) + over;
 			if (n == 0)
@@ -214,7 +177,6 @@ int main(void)
 		return 1;
 	}
 	check_land(land, &world);
-	check_pictures(land);
 	check_radii(&world);
 	world_free(&world);
 	free(packed);
