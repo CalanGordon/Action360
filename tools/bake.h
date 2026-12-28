@@ -225,6 +225,9 @@ void mesh_tidy(Mesh *mesh, float metres);
 // pieces, in runs a whole number of words long, cuts a part too long for one draw in two, gives the outside a far
 // form of about far_triangles and the inside none, and works out each piece's box, wreckage and hold.
 void mesh_finish_pieces(Mesh *mesh, uint32_t far_triangles);
+// A piece as the pack and the console have it, all but where its triangles are: its kind, its box, what holds it and
+// what its wreckage is made of. The piece is counted from 0 here.
+void mesh_piece_record(const Mesh *mesh, uint32_t piece, PackPiece *record);
 // The ball and the box round it.
 void mesh_bounds(Mesh *mesh);
 uint32_t mesh_triangles(const Mesh *mesh);
@@ -399,6 +402,36 @@ float way_number(const Way *way, const char *name, float otherwise);
 bool way_holds(const Way *way, float x, float z);
 // Two pictures of the survey from straight above: preview_survey_shape.jpg and preview_survey_photo.jpg.
 void survey_preview(const char *folder);
+
+// What breaks, tried (bake_trial.c)
+
+enum { HURTS = 3, HURT_SHARDS = 320 };
+
+// A shard of wreckage where it came to lie: which of the pack's shards, in what material, and its rows.
+typedef struct {
+	uint32_t shard;
+	uint32_t material;
+	float tint[3];
+	float rows[3][4];
+} HurtShard;
+
+// A building hit as the gun would hit it, for a preview: its mesh, which of the mesh's pieces have gone (by their
+// numbers, counted from 1), the wreckage, and where to look at it from.
+typedef struct {
+	const Mesh *mesh;
+	uint8_t *gone;
+	Vec3 eye;
+	Vec3 target;
+	HurtShard shards[HURT_SHARDS];
+	uint32_t shard_count;
+} Hurt;
+
+extern Hurt hurts[HURTS];
+extern uint32_t hurt_count;
+
+// Runs the console's own rules of what breaks (src/wreck.c) on the map's buildings, says what came of it, and
+// fills hurts. Returns how many of its trials failed.
+uint32_t trial_run(float (*height)(float x, float z));
 
 // Previews (bake_preview.c)
 

@@ -251,15 +251,9 @@ static void write_pack(const char *folder, PackHeader *header, const uint16_t *s
 			const Mesh *const mesh = meshes[m];
 			uint32_t next_run = 0;
 			for (uint32_t i = 0; i < mesh->piece_count; i++) {
-				const PieceInfo *const info = &mesh->piece_info[i];
-				PackPiece record = { .kind = info->kind, .first_run = run_at, .material = info->material };
-				memcpy(record.low, info->low, sizeof record.low);
-				memcpy(record.high, info->high, sizeof record.high);
-				memcpy(record.out, info->out, sizeof record.out);
-				memcpy(record.tint, info->tint, sizeof record.tint);
-				record.under = info->kind == PACK_SLAB ? info->limit : info->under ? info->under - 1 : PACK_NONE;
-				for (uint32_t k = 0; k < 4; k++)
-					record.links[k] = info->links[k] ? info->links[k] - 1 : PACK_NONE;
+				PackPiece record;
+				mesh_piece_record(mesh, i, &record);
+				record.first_run = run_at;
 				// The mesh's runs are in the order of its pieces.
 				while (next_run < mesh->run_count && mesh->runs[next_run].piece == i + 1) {
 					const Run *const run = &mesh->runs[next_run++];
@@ -350,6 +344,9 @@ int main(int argc, char **argv)
 	header.sun[2] = sun.z;
 	uint16_t *const shadow = light_shadow(&header, sun, 2048, 2048);
 	write_pack(folder, &header, shadow);
+	const uint32_t failed = trial_run(land_at);
 	preview_draw(previews, &header, shadow, land_at);
+	if (failed)
+		fail("what breaks failed %u of its trials: see TRIAL FAILED above", (unsigned)failed);
 	return 0;
 }

@@ -265,6 +265,11 @@ static void clipped(const Corner *corners, const Look *look)
 		triangle(&kept[0], &kept[k], &kept[k + 1], look);
 }
 
+// The building a picture shows hurt, or none; and the material everything is drawn in for the moment, or PACK_NONE
+// for each part's own.
+static const Hurt *showing;
+static uint32_t dressed = PACK_NONE;
+
 static void draw_mesh(const Mesh *mesh, const float rows[3][4], const float object_tint[3])
 {
 	// Left out if its ball is behind the eye or far off to a side.
@@ -283,9 +288,10 @@ static void draw_mesh(const Mesh *mesh, const float rows[3][4], const float obje
 	for (uint32_t p = 0; p < mesh->part_count; p++) {
 		const Part *const part = &mesh->parts[p];
 		// The inside of a building shows only once it is broken open.
-		if (part->inner)
+		const bool broken = showing && showing->mesh == mesh;
+		if (part->inner && !broken)
 			continue;
-		const PackMaterial *const material = &materials[part->material].record;
+		const PackMaterial *const material = &materials[dressed != PACK_NONE ? dressed : part->material].record;
 		Look look;
 		look.picture = &textures[material->colour].picture;
 		look.small = &textures[material->colour].small;
@@ -296,6 +302,9 @@ static void draw_mesh(const Mesh *mesh, const float rows[3][4], const float obje
 		look.two_sided = (material->flags & PACK_TWO_SIDED) != 0;
 		look.ground = false;
 		for (uint32_t i = 0; i + 2 < part->index_count; i += 3) {
+			// What the gun took is gone.
+			if (broken && part->pieces && showing->gone[part->pieces[i / 3]])
+				continue;
 			Corner corners[3];
 			for (uint32_t k = 0; k < 3; k++) {
 				const Vertex *const vertex = &part->vertices[part->indices[i + k]];
@@ -363,7 +372,8 @@ static void draw_land(float (*height)(float x, float z))
 	}
 }
 
-static void shot(const char *folder, const char *name, Vec3 eye, Vec3 target, float (*height)(float x, float z))
+static void shot(const char *folder, const char *name, Vec3 eye, Vec3 target, float (*height)(float x, float z),
+	const Hurt *hurt)
 {
 	const Vec3 forward = vec3_normalize(vec3_sub(target, eye));
 	const Mat4 look = mat4_look(eye, forward);
@@ -397,12 +407,20 @@ static void shot(const char *folder, const char *name, Vec3 eye, Vec3 target, fl
 		}
 	}
 	draw_land(height);
+	showing = hurt;
 	for (uint32_t o = 0; o < object_count; o++) {
 		const PackObject *const object = &objects[o].record;
 		if (object->flags & PACK_LOOSE)
 			continue;
 		draw_mesh(meshes[object->mesh], object->rows, object->tint);
 	}
+	showing = NULL;
+	// A hurt building's wreckage, each shard in what broke's own material.
+	for (uint32_t i = 0; hurt && i < hurt->shard_count; i++) {
+		dressed = hurt->shards[i].material;
+		draw_mesh(meshes[pack->shards[hurt->shards[i].shard]], hurt->shards[i].rows, hurt->shards[i].tint);
+	}
+	dressed = PACK_NONE;
 	tank_pose(pack, vec3(pack->start[0], pack->start[1], pack->start[2]), pack->start_yaw, draw_tank_part);
 
 	Picture picture = picture_new(WIDE, HIGH);
@@ -479,7 +497,13 @@ void preview_draw(const char *folder, const PackHeader *header, const uint16_t *
 			shots[s].target[1], m + shots[s].target[2]);
 		if (s == 0)
 			target = vec3(header->start[0] + ahead.x * 60.0f, header->start[1] + 9.0f, header->start[2] + ahead.z * 60.0f);
-		shot(folder, shots[s].name, eye, target, height);
+		shot(folder, shots[s].name, eye, target, height, NULL);
+	}
+	// What the gun does, as the trial left it (tools/bake_trial.c).
+	for (uint32_t h = 0; h < hurt_count; h++) {
+		char name[32];
+		snprintf(name, sizeof name, "hit_%u", (unsigned)(h + 1));
+		shot(folder, name, hurts[h].eye, hurts[h].target, height, &hurts[h]);
 	}
 	for (uint32_t l = 1; l < grain_count; l++)
 		picture_free(&grains[l]);

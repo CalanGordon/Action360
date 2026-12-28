@@ -166,6 +166,7 @@ What is here so far: phase two, a map to test on.
   the scan.
 - **The baker**, `tools/bake*.c`, runs **on GitHub's machine during the build**: `bake_survey.c` reads the survey,
   `bake_city.c` makes the map from it, `bake_house.c` builds a house a bay at a time, `bake_tank.c` the tank,
+  `bake_wreck.c` the shards a building leaves and the tank's shell,
   `bake_gltf.c` reads the models, `bake_mesh.c` makes each mesh's near and far forms (meshoptimizer, fetched by the
   build), `bake_light.c` works out what each vertex sees of the sky and draws the sun's picture for shadows,
   `bake_preview.c` draws the map to pictures. Anything slow to work out belongs there, not on the console, whose
@@ -179,8 +180,17 @@ What is here so far: phase two, a map to test on.
     the building's dominant wall lines, a roof that is all but level is level, and a run of steps askew to the
     axes is laid out straight. Outer walls get windows and doors (`wall_rooms`), a hall's get piers and glass
     doors (`wall_hall`), a place cars are parked in gets its decks (`wall_decks`, named by `PARKING`, the one
-    thing taken from looking at the place). Its roof is the photograph from the air. Past the border, for
+    thing taken from looking at the place). Its roof is the photograph from the air. A small one with an even
+    outline is a house (`bake_house.c`), built where it stands. Past the border, for
     1,250 m, buildings are plain shapes gathered into a mesh a tile.
+  - **Pieces.** Every building and house inside the border is made to come apart (`PackPiece`): its walls in
+    pieces a bay wide and a storey high (`wall_quad` cuts each wall at the storeys while `banding` is on), its
+    roofs and floors in slabs some five metres square, and behind them its inside (`mesh_inner`, `PACK_INNER`):
+    the walls' backs, the floors and the roof's underside, drawn only once the building is hurt. Each piece says
+    what holds it: a wall the piece under it and the two beside it, and the slab it carries; a slab the slabs
+    beside it, and how far from a carrying wall it may lie. `mesh_finish_pieces` puts each part's triangles in the
+    order of their pieces, in runs of whole 32-bit words of indices, so the console can take a piece away by
+    writing nothing over its run.
   - **Trees** where the scan and the near infrared find them; **the sky**, a photograph with the real mountains
     painted on its skyline and the air's haze (`haze_per_metre`); **the border**; and **the start**, the open
     ground with the most room round it, facing the tallest roof.
@@ -202,14 +212,30 @@ What is here so far: phase two, a map to test on.
   look of a thing. `src/ground.c`, `src/shaders/ground.*`: the land, coloured by the photographs from the air with
   the grain of tarmac, concrete, sand or gravel over them, and `src/shaders/sky.*`, the sky's dome. Both pixel
   shaders of the land and of things start with the same registers of light (`scene_begin`).
-- `src/tank.c`: how the tank drives and where its parts are. It runs into nothing yet.
-- `src/main.c`: the controls, the text, the border's clock (ten seconds past the border, counted on the screen,
+- `src/wreck.c`, `src/wreck.h`: what breaks. Which pieces stand: a blast takes those within its reach; a wall with
+  nothing under it falls unless the two beside it both stand on something (a hole a bay wide is bridged, a wider
+  one brings down what is over it); a slab falls when it can't reach a wall that carries one through the slabs
+  beside it; a building with fewer than half the walls it stood on comes down whole, the lower pieces first. And
+  the wreckage: up to 320 shards that fly, tip onto their flat side, pile on each other and lie still, the
+  longest at rest making room. Plain C with no xsdk call, so `tests/host_test.c` runs it too, on a small building
+  of its own. `scene_take` takes a piece's triangles away; a hurt building draws its near form and its inside at
+  any distance (the triangles taken are that form's), and `scene_draw_shards` draws the wreckage in what broke's
+  own material.
+- `src/tank.c`: how the tank drives, where its parts are, its muzzle and its recoil. It still passes through what
+  it breaks: nothing stops it.
+- `src/main.c`: the controls, the text, the gun (the right trigger; a shell falls as it flies and bursts on the
+  first piece or ground in its way), the hull breaking what it drives into, the border's clock (ten seconds past
+  the border, counted on the screen,
   then back to the start), and the checks: plain views read back at the start (frames 1 to 4 show flat colours for
   a moment). The first learns which way round the console takes a face's front; the others fail on a hole in the
-  ground.
+  ground. Before the first frame a building is brought down on a second set of books (`check_collapse`), and the
+  frame rate is judged only on frames at the radii the app starts with. The `run:` lines say what a frame's
+  arithmetic and its draws each cost.
 
-Still to come, in the order agreed with the user: the tank's gun and buildings that break and fall, built of
-parts that can come away; smoke and fire; grass and rubbish in the wind; sound.
+Still to come, in the order agreed with the user: smoke, fire and dust (a burst and a fall show none yet); grass
+and rubbish in the wind; sound. Known gaps in what breaks: the sun's baked shadow of a fallen building stays on
+the ground, wreckage falls through the floors under it and through standing walls, shards are plain broken slabs
+whatever broke, and trees and what stands past the border don't break.
 
 What this app adds to the template's build (`.github/workflows/build.yml`): glslang, built once from
 `xenosworks/glslang-xenon` and cached, for `xsdk_add_shaders`; the step "Test what runs anywhere"; the textures and

@@ -704,6 +704,22 @@ void mesh_finish_pieces(Mesh *mesh, uint32_t far_triangles)
 	mesh_bounds(mesh);
 }
 
+void mesh_piece_record(const Mesh *mesh, uint32_t piece, PackPiece *record)
+{
+	const PieceInfo *const info = &mesh->piece_info[piece];
+	memset(record, 0, sizeof *record);
+	record->kind = info->kind;
+	record->material = info->material;
+	memcpy(record->low, info->low, sizeof record->low);
+	memcpy(record->high, info->high, sizeof record->high);
+	memcpy(record->out, info->out, sizeof record->out);
+	memcpy(record->tint, info->tint, sizeof record->tint);
+	// A slab's is how far from a carrying wall it may lie; a wall's the piece it stands on.
+	record->under = info->kind == PACK_SLAB ? info->limit : info->under ? info->under - 1 : PACK_NONE;
+	for (uint32_t k = 0; k < 4; k++)
+		record->links[k] = info->links[k] ? info->links[k] - 1 : PACK_NONE;
+}
+
 void mesh_bounds(Mesh *mesh)
 {
 	float low[3] = { 1e30f, 1e30f, 1e30f };
