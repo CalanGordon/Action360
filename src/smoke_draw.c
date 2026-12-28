@@ -19,7 +19,7 @@ enum {
 };
 
 _Static_assert(SMOKE_VERT_PUSH_REGISTERS == CLIP_REGISTERS + LIGHT_REGISTERS, "smoke.vert takes a mat4 and six vec4");
-_Static_assert(LIGHT_REGISTERS <= SCENE_LIGHT_REGISTERS, "smoke.vert takes the first of the scene's light");
+_Static_assert((int)LIGHT_REGISTERS <= (int)SCENE_LIGHT_REGISTERS, "smoke.vert takes the first of the scene's light");
 _Static_assert(SMOKE_PUFFS * 6 <= 65535, "a draw takes 65,535 indices at the most, and they are 16 bits each");
 _Static_assert(SMOKE_SHAPES == SMOKE_SHAPES_ACROSS * SMOKE_SHAPES_ACROSS, "the puffs' pictures are a square of them");
 
