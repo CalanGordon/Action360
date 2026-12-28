@@ -627,6 +627,8 @@ static void sky_build(const char *assets, PackHeader *header)
 	mountains_paint(&sky, under);
 	header->sky = texture_add(sky, PACK_DXT1);
 	header->sky_under = under;
+	// The desert's air is clear: what stands at the far edge of the map is still half there.
+	header->haze_per_metre = 1.0f / 2400.0f;
 }
 
 Vec3 city_sun(void)
@@ -654,6 +656,8 @@ typedef struct {
 	float edge;
 	// Its outline's share of the box round it.
 	float fill;
+	// A place cars are parked in, floor over floor.
+	bool parking;
 } Lot;
 
 static void lot_world(const Lot *lot, float u, float v, float *x, float *z)
@@ -666,6 +670,20 @@ static int by_height(const void *a, const void *b)
 {
 	const float fa = *(const float *)a, fb = *(const float *)b;
 	return fa < fb ? -1 : fa > fb;
+}
+
+// A cell of a building: which roof of it the cell is part of, and how high.
+typedef struct {
+	uint32_t root;
+	float high;
+} Held;
+
+static int by_roof(const void *a, const void *b)
+{
+	const Held *const ha = a, *const hb = b;
+	if (ha->root != hb->root)
+		return ha->root < hb->root ? -1 : 1;
+	return ha->high < hb->high ? -1 : ha->high > hb->high;
 }
 
 static bool lot_measure(const Way *way, Lot *lot)
@@ -907,12 +925,118 @@ static bool lot_holds(const Lot *lot, float x, float z)
 	return false;
 }
 
+// How a building's outer walls are made.
+enum { WALLS_BARE, WALLS_ROOMS, WALLS_DECKS, WALLS_HALL };
+static uint32_t walls_kind;
+// How many cells of a building one bay of its rooms takes.
+static uint32_t walls_period = 3;
+static const float DOOR[3] = { 0.42f, 0.36f, 0.30f };
+static const float DARK[3] = { 0.20f, 0.20f, 0.21f };
+
+// An outer wall of rooms: a darker course at its foot, and in every bay a window on each storey, with a door on the
+// ground in every other bay. bay is which cell of the building's own this piece of wall belongs to.
+static void wall_rooms(Mesh *mesh, Vec3 a, Vec3 b, float foot_a, float foot_b, float head_a, float head_b, Vec3 outward,
+	const float tint[3], uint32_t bay)
+{
+	const SetMaterials *const m = &set_materials;
+	const float ground = (foot_a + foot_b) * 0.5f + 1.0f;
+	const float head = fminf(head_a, head_b);
+	const float length = hypotf(b.x - a.x, b.z - a.z);
+	const float shade[3] = { tint[0] * 0.8f, tint[1] * 0.78f, tint[2] * 0.76f };
+	const uint32_t storeys = head - ground > 2.75f ? (uint32_t)((head - ground - 0.25f) / 2.9f) : 0;
+	const bool window = bay % walls_period == 1 && length > 0.7f;
+	const bool door = bay % (walls_period * 2) == walls_period + 1 && length > 0.85f && storeys > 0;
+	const Vec3 p1 = along(a, b, 0.12f), p2 = along(a, b, 0.88f);
+	float low = ground + 0.8f;
+	if (door) {
+		const float top = ground + 2.1f;
+		wall_quad(mesh, m->stucco, shade, a, p1, foot_a, foot_a, low, low, outward);
+		wall_quad(mesh, m->stucco, shade, p2, b, foot_b, foot_b, low, low, outward);
+		wall_quad(mesh, m->stucco, tint, a, p1, low, low, top, top, outward);
+		wall_quad(mesh, m->stucco, tint, p2, b, low, low, top, top, outward);
+		wall_quad(mesh, m->stucco, shade, p1, p2, fminf(foot_a, foot_b), fminf(foot_a, foot_b), ground + 0.04f, ground + 0.04f,
+			outward);
+		wall_quad(mesh, m->shutter, DOOR, p1, p2, ground + 0.04f, ground + 0.04f, top, top, outward);
+		low = top;
+	} else {
+		wall_quad(mesh, m->stucco, shade, a, b, foot_a, foot_b, low, low, outward);
+	}
+	for (uint32_t s = door ? 1 : 0; s < storeys && window; s++) {
+		const float sill = ground + (float)s * 2.9f + 0.95f, top = sill + 1.25f;
+		if (top + 0.35f > head)
+			break;
+		wall_quad(mesh, m->stucco, tint, a, b, low, low, sill, sill, outward);
+		wall_quad(mesh, m->stucco, tint, a, p1, sill, sill, top, top, outward);
+		wall_quad(mesh, m->glass, PLAIN, p1, p2, sill, sill, top, top, outward);
+		wall_quad(mesh, m->stucco, tint, p2, b, sill, sill, top, top, outward);
+		low = top;
+	}
+	// What is left, up to a coping under the roof.
+	const float cope_a = fmaxf(head_a - 0.3f, low), cope_b = fmaxf(head_b - 0.3f, low);
+	wall_quad(mesh, m->stucco, tint, a, b, low, low, cope_a, cope_b, outward);
+	wall_quad(mesh, m->stucco, TRIM, a, b, cope_a, cope_b, head_a, head_b, outward);
+}
+
+// An outer wall of a place cars are parked in, floor over floor: a band of concrete at each, and the dark of the
+// floor behind over it.
+static void wall_decks(Mesh *mesh, Vec3 a, Vec3 b, float foot_a, float foot_b, float head_a, float head_b, Vec3 outward)
+{
+	const SetMaterials *const m = &set_materials;
+	const float ground = (foot_a + foot_b) * 0.5f + 1.0f;
+	const float head = fminf(head_a, head_b);
+	wall_quad(mesh, m->concrete, DECK, a, b, foot_a, foot_b, ground + 1.1f, ground + 1.1f, outward);
+	float low = ground + 1.1f;
+	for (float deck = ground + 3.2f; deck + 1.1f <= head + 0.2f; deck += 3.2f) {
+		wall_quad(mesh, m->asphalt, DARK, a, b, low, low, deck - 0.5f, deck - 0.5f, outward);
+		low = fminf(deck + 1.1f, head);
+		wall_quad(mesh, m->concrete, DECK, a, b, deck - 0.5f, deck - 0.5f, low, low, outward);
+	}
+	wall_quad(mesh, m->concrete, DECK, a, b, low, low, head_a, head_b, outward);
+}
+
+// An outer wall of a hall, which has few windows: a darker course at its foot, a pier every few bays, glass doors
+// under a lintel now and then, and a deep band under the roof.
+static void wall_hall(Mesh *mesh, Vec3 a, Vec3 b, float foot_a, float foot_b, float head_a, float head_b, Vec3 outward,
+	const float tint[3], uint32_t bay)
+{
+	const SetMaterials *const m = &set_materials;
+	const float ground = (foot_a + foot_b) * 0.5f + 1.0f;
+	const float head = fminf(head_a, head_b);
+	const float shade[3] = { tint[0] * 0.8f, tint[1] * 0.78f, tint[2] * 0.76f };
+	const float band_a = fmaxf(head_a - 1.1f, ground + 1.2f), band_b = fmaxf(head_b - 1.1f, ground + 1.2f);
+	float low = ground + 1.2f;
+	if (bay % 12 == 6 && head - ground > 5.0f && hypotf(b.x - a.x, b.z - a.z) > 1.6f) {
+		const float top = ground + 2.7f;
+		const Vec3 p1 = along(a, b, 0.08f), p2 = along(a, b, 0.92f);
+		wall_quad(mesh, m->stucco, shade, a, p1, foot_a, foot_a, low, low, outward);
+		wall_quad(mesh, m->stucco, shade, p2, b, foot_b, foot_b, low, low, outward);
+		wall_quad(mesh, m->stucco, tint, a, p1, low, low, top, top, outward);
+		wall_quad(mesh, m->stucco, tint, p2, b, low, low, top, top, outward);
+		wall_quad(mesh, m->stucco, shade, p1, p2, fminf(foot_a, foot_b), fminf(foot_a, foot_b), ground + 0.04f, ground + 0.04f,
+			outward);
+		wall_quad(mesh, m->glass, PLAIN, p1, p2, ground + 0.04f, ground + 0.04f, top, top, outward);
+		wall_quad(mesh, m->stucco, TRIM, a, b, top, top, top + 0.5f, top + 0.5f, outward);
+		low = top + 0.5f;
+	} else {
+		wall_quad(mesh, m->stucco, shade, a, b, foot_a, foot_b, low, low, outward);
+	}
+	wall_quad(mesh, m->stucco, bay % 4 == 0 ? TRIM : tint, a, b, low, low, band_a, band_b, outward);
+	wall_quad(mesh, m->stucco, TRIM, a, b, band_a, band_b, head_a, head_b, outward);
+}
+
 // A wall in full, or, for what stands past the border, one plain piece.
 static void wall_of(Mesh *mesh, bool plain, Vec3 a, Vec3 b, float foot_a, float foot_b, float head_a, float head_b,
-	Vec3 outward, const float tint[3], bool outer)
+	Vec3 outward, const float tint[3], bool outer, uint32_t bay)
 {
+	const float height = fmaxf(head_a - foot_a, head_b - foot_b);
 	if (plain)
 		wall_quad(mesh, set_materials.stucco, tint, a, b, foot_a, foot_b, head_a, head_b, outward);
+	else if (outer && walls_kind == WALLS_DECKS && height > 4.0f)
+		wall_decks(mesh, a, b, foot_a, foot_b, head_a, head_b, outward);
+	else if (outer && walls_kind == WALLS_HALL && height > 4.4f && height <= 22.0f)
+		wall_hall(mesh, a, b, foot_a, foot_b, head_a, head_b, outward, tint, bay);
+	else if (outer && walls_kind == WALLS_ROOMS && height > 3.4f && height <= 22.0f)
+		wall_rooms(mesh, a, b, foot_a, foot_b, head_a, head_b, outward, tint, bay);
 	else
 		wall_run(mesh, a, b, foot_a, foot_b, head_a, head_b, outward, tint, outer);
 }
@@ -988,26 +1112,206 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 	}
 	for (size_t k = 0; k < cells; k++)
 		roots[k] = find_root(roots, (uint32_t)k);
-	// A roof is smoothed within itself, twice.
-	for (uint32_t pass = 0; pass < 2; pass++) {
-		memcpy(raw, high, cells * sizeof(float));
-		for (uint32_t j = 0; j < nv; j++) {
-			for (uint32_t i = 0; i < nu; i++) {
-				const size_t k = (size_t)j * nu + i;
-				if (!in[k])
-					continue;
-				float sum = raw[k] * 2.0f, weight = 2.0f;
-				const size_t beside[4] = { k - 1, k + 1, k - nu, k + nu };
-				const bool there[4] = { i > 0, i + 1 < nu, j > 0, j + 1 < nv };
-				for (uint32_t s = 0; s < 4; s++) {
-					if (there[s] && in[beside[s]] && roots[beside[s]] == roots[k]) {
-						sum += raw[beside[s]];
-						weight += 1.0f;
+
+	// A roof too small to be one, what stands on a roof or a stray step of the scan's, is part of the roof beside it
+	// that is nearest its own height, and takes that roof's heights.
+	{
+		const uint32_t least = (uint32_t)(25.0f / (c * c)) + 2;
+		uint32_t *const size = need(cells * sizeof size[0]);
+		float *const mean = need(cells * sizeof mean[0]);
+		uint32_t *const choice = need(cells * sizeof choice[0]);
+		float *const nearest = need(cells * sizeof nearest[0]);
+		uint8_t *const taken = need(cells);
+		for (uint32_t pass = 0; pass < 6; pass++) {
+			memset(size, 0, cells * sizeof size[0]);
+			memset(mean, 0, cells * sizeof mean[0]);
+			for (size_t k = 0; k < cells; k++) {
+				if (in[k]) {
+					size[roots[k]]++;
+					mean[roots[k]] += high[k];
+				}
+			}
+			for (size_t k = 0; k < cells; k++) {
+				if (size[k])
+					mean[k] /= (float)size[k];
+				choice[k] = (uint32_t)k;
+				nearest[k] = 1e30f;
+			}
+			for (uint32_t j = 0; j < nv; j++) {
+				for (uint32_t i = 0; i < nu; i++) {
+					const size_t k = (size_t)j * nu + i;
+					if (!in[k] || size[roots[k]] >= least)
+						continue;
+					const uint32_t own = roots[k];
+					const size_t beside[4] = { k - 1, k + 1, k - nu, k + nu };
+					const bool there[4] = { i > 0, i + 1 < nu, j > 0, j + 1 < nv };
+					for (uint32_t s = 0; s < 4; s++) {
+						if (!there[s] || !in[beside[s]])
+							continue;
+						const uint32_t other = roots[beside[s]];
+						// Into a larger roof alone, so that no two take each other.
+						if (other == own || size[other] < size[own] || (size[other] == size[own] && other < own))
+							continue;
+						const float apart = fabsf(mean[other] - mean[own]);
+						if (apart < nearest[own] && apart < 6.0f) {
+							nearest[own] = apart;
+							choice[own] = other;
+						}
 					}
 				}
-				high[k] = sum / weight;
+			}
+			bool any = false;
+			for (size_t k = 0; k < cells; k++) {
+				if (in[k] && choice[roots[k]] != roots[k]) {
+					roots[k] = choice[roots[k]];
+					taken[k] = 1;
+					any = true;
+				}
+			}
+			if (!any)
+				break;
+		}
+		// What was taken in gets its heights from the roof round it, a ring at a time.
+		for (uint32_t pass = 0; pass < 24; pass++) {
+			bool any = false;
+			memcpy(raw, high, cells * sizeof(float));
+			for (uint32_t j = 0; j < nv; j++) {
+				for (uint32_t i = 0; i < nu; i++) {
+					const size_t k = (size_t)j * nu + i;
+					if (!in[k] || taken[k] != 1)
+						continue;
+					float sum = 0.0f, weight = 0.0f;
+					const size_t beside[4] = { k - 1, k + 1, k - nu, k + nu };
+					const bool there[4] = { i > 0, i + 1 < nu, j > 0, j + 1 < nv };
+					for (uint32_t s = 0; s < 4; s++) {
+						if (there[s] && in[beside[s]] && roots[beside[s]] == roots[k] && !taken[beside[s]]) {
+							sum += raw[beside[s]];
+							weight += 1.0f;
+						}
+					}
+					if (weight > 0.0f) {
+						high[k] = sum / weight;
+						taken[k] = 2;
+						any = true;
+					}
+				}
+			}
+			for (size_t k = 0; k < cells; k++)
+				taken[k] = taken[k] == 2 ? 0 : taken[k];
+			if (!any)
+				break;
+		}
+		free(size);
+		free(mean);
+		free(choice);
+		free(nearest);
+		free(taken);
+	}
+
+	// A cell goes with most of the nine round it, which straightens the edge between two roofs; and, where the scan
+	// alone says what is building, the building's own edge too.
+	{
+		const uint32_t NONE = 0xFFFFFFFFu;
+		uint32_t *const was = need(cells * sizeof was[0]);
+		for (uint32_t pass = 0; pass < 2; pass++) {
+			for (size_t k = 0; k < cells; k++)
+				was[k] = in[k] ? roots[k] : NONE;
+			memcpy(raw, high, cells * sizeof(float));
+			for (uint32_t j = 1; j + 1 < nv; j++) {
+				for (uint32_t i = 1; i + 1 < nu; i++) {
+					const size_t k = (size_t)j * nu + i;
+					uint32_t most = was[k], most_count = 0;
+					for (int32_t dj = -1; dj <= 1; dj++) {
+						for (int32_t di = -1; di <= 1; di++) {
+							const uint32_t label = was[k + (size_t)((int64_t)dj * nu + di)];
+							uint32_t count = 0;
+							for (int32_t ej = -1; ej <= 1; ej++)
+								for (int32_t ei = -1; ei <= 1; ei++)
+									count += was[k + (size_t)((int64_t)ej * nu + ei)] == label;
+							if (count > most_count) {
+								most_count = count;
+								most = label;
+							}
+						}
+					}
+					if (most == was[k] || most_count < 5)
+						continue;
+					if (way && (most == NONE || was[k] == NONE))
+						continue;
+					if (most == NONE) {
+						in[k] = 0;
+						continue;
+					}
+					float sum = 0.0f, weight = 0.0f;
+					for (int32_t dj = -1; dj <= 1; dj++) {
+						for (int32_t di = -1; di <= 1; di++) {
+							const size_t p = k + (size_t)((int64_t)dj * nu + di);
+							if (was[p] == most) {
+								sum += raw[p];
+								weight += 1.0f;
+							}
+						}
+					}
+					in[k] = 1;
+					roots[k] = most;
+					high[k] = sum / weight;
+				}
 			}
 		}
+		free(was);
+	}
+
+	// A roof that is all but level is level, at the middle of its heights. Another keeps the shape the scan found,
+	// smoothed within itself.
+	{
+		Held *const sorted = need(cells * sizeof sorted[0]);
+		uint32_t count = 0;
+		for (size_t k = 0; k < cells; k++) {
+			if (in[k])
+				sorted[count++] = (Held){ roots[k], high[k] };
+		}
+		qsort(sorted, count, sizeof sorted[0], by_roof);
+		float *const level = need(cells * sizeof level[0]);
+		for (size_t k = 0; k < cells; k++)
+			level[k] = -1.0f;
+		for (uint32_t first = 0; first < count;) {
+			uint32_t last = first;
+			while (last < count && sorted[last].root == sorted[first].root)
+				last++;
+			const float middle = sorted[first + (last - first) / 2].high;
+			double squares = 0.0;
+			for (uint32_t n = first; n < last; n++)
+				squares += (double)(sorted[n].high - middle) * (double)(sorted[n].high - middle);
+			if (sqrt(squares / (double)(last - first)) < 0.45)
+				level[sorted[first].root] = middle;
+			first = last;
+		}
+		free(sorted);
+		for (uint32_t pass = 0; pass < 2; pass++) {
+			memcpy(raw, high, cells * sizeof(float));
+			for (uint32_t j = 0; j < nv; j++) {
+				for (uint32_t i = 0; i < nu; i++) {
+					const size_t k = (size_t)j * nu + i;
+					if (!in[k])
+						continue;
+					if (level[roots[k]] >= 0.0f) {
+						high[k] = level[roots[k]];
+						continue;
+					}
+					float sum = raw[k] * 2.0f, weight = 2.0f;
+					const size_t beside[4] = { k - 1, k + 1, k - nu, k + nu };
+					const bool there[4] = { i > 0, i + 1 < nu, j > 0, j + 1 < nv };
+					for (uint32_t s = 0; s < 4; s++) {
+						if (there[s] && in[beside[s]] && roots[beside[s]] == roots[k]) {
+							sum += raw[beside[s]];
+							weight += 1.0f;
+						}
+					}
+					high[k] = sum / weight;
+				}
+			}
+		}
+		free(level);
 	}
 
 	// The corners, in the outline's own axes; those on the edge of the building go onto the outline.
@@ -1030,47 +1334,95 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 		}
 	}
 	if (way) {
-	float (*const ring)[2] = need(way->count * sizeof ring[0]);
-	for (uint32_t i = 0; i < way->count; i++) {
-		const float *const p = survey.points[way->first + i];
-		ring[i][0] = p[0] * lot->ax + p[1] * lot->az;
-		ring[i][1] = -p[0] * lot->az + p[1] * lot->ax;
-	}
-	// The outline's own corners first, each taking the nearest free corner of the cells.
-	for (uint32_t i = 0; i < way->count; i++) {
-		const int32_t gi = (int32_t)lroundf((ring[i][0] - u0) / c), gj = (int32_t)lroundf((ring[i][1] - v0) / c);
-		float least = c * 1.2f;
-		int32_t found = -1;
-		for (int32_t dj = -1; dj <= 1; dj++)
-			for (int32_t di = -1; di <= 1; di++) {
-				const int32_t pi = gi + di, pj = gj + dj;
-				if (pi < 0 || pj < 0 || pi >= (int32_t)cu || pj >= (int32_t)cv)
-					continue;
-				const size_t q = (size_t)pj * cu + pi;
-				if (on_edge[q] != 1)
-					continue;
-				const float far = hypotf(u0 + (float)pi * c - ring[i][0], v0 + (float)pj * c - ring[i][1]);
-				if (far < least) {
-					least = far;
-					found = (int32_t)q;
+		float (*const ring)[2] = need(way->count * sizeof ring[0]);
+		for (uint32_t i = 0; i < way->count; i++) {
+			const float *const p = survey.points[way->first + i];
+			ring[i][0] = p[0] * lot->ax + p[1] * lot->az;
+			ring[i][1] = -p[0] * lot->az + p[1] * lot->ax;
+		}
+		// The outline's own corners first, each taking the nearest free corner of the cells.
+		for (uint32_t i = 0; i < way->count; i++) {
+			const int32_t gi = (int32_t)lroundf((ring[i][0] - u0) / c), gj = (int32_t)lroundf((ring[i][1] - v0) / c);
+			float least = c * 1.2f;
+			int32_t found = -1;
+			for (int32_t dj = -1; dj <= 1; dj++)
+				for (int32_t di = -1; di <= 1; di++) {
+					const int32_t pi = gi + di, pj = gj + dj;
+					if (pi < 0 || pj < 0 || pi >= (int32_t)cu || pj >= (int32_t)cv)
+						continue;
+					const size_t q = (size_t)pj * cu + pi;
+					if (on_edge[q] != 1)
+						continue;
+					const float far = hypotf(u0 + (float)pi * c - ring[i][0], v0 + (float)pj * c - ring[i][1]);
+					if (far < least) {
+						least = far;
+						found = (int32_t)q;
+					}
 				}
+			if (found >= 0) {
+				corner[found][0] = ring[i][0];
+				corner[found][1] = ring[i][1];
+				on_edge[found] = 2;
 			}
-		if (found >= 0) {
-			corner[found][0] = ring[i][0];
-			corner[found][1] = ring[i][1];
-			on_edge[found] = 2;
 		}
-	}
-	for (size_t q = 0; q < (size_t)cu * cv; q++) {
-		if (on_edge[q] != 1)
-			continue;
-		float pu = 0.0f, pv = 0.0f;
-		if (nearest_on((const float (*)[2])ring, way->count, corner[q][0], corner[q][1], &pu, &pv) < c * 0.9f) {
-			corner[q][0] = pu;
-			corner[q][1] = pv;
+		for (size_t q = 0; q < (size_t)cu * cv; q++) {
+			if (on_edge[q] != 1)
+				continue;
+			float pu = 0.0f, pv = 0.0f;
+			if (nearest_on((const float (*)[2])ring, way->count, corner[q][0], corner[q][1], &pu, &pv) < c * 0.9f) {
+				corner[q][0] = pu;
+				corner[q][1] = pv;
+				on_edge[q] = 2;
+			}
 		}
+		free(ring);
 	}
-	free(ring);
+	// An edge that runs askew to the cells comes out as steps. Where an edge turns and turns again at the next
+	// corner, each corner goes a quarter of the way to its two neighbours along the edge, which lays a run of steps
+	// out straight; a true corner, with a straight run on both sides, stays where it is.
+	{
+		const uint32_t NONE = 0xFFFFFFFFu;
+		const size_t corners = (size_t)cu * cv;
+		uint8_t *const turns = need(corners);
+		int32_t (*const links)[2] = need(corners * sizeof links[0]);
+		for (uint32_t j = 0; j < cv; j++) {
+			for (uint32_t i = 0; i < cu; i++) {
+				const size_t q = (size_t)j * cu + i;
+				// The four cells round this corner, and the four edges that meet at it: up, right, down, left.
+				uint32_t round[4];
+				for (uint32_t n = 0; n < 4; n++) {
+					const int32_t pi = (int32_t)i - 1 + (int32_t)(n % 2), pj = (int32_t)j - 1 + (int32_t)(n / 2);
+					const bool held = pi >= 0 && pj >= 0 && pi < (int32_t)nu && pj < (int32_t)nv && in[(size_t)pj * nu + pi];
+					round[n] = held ? roots[(size_t)pj * nu + pi] : NONE;
+				}
+				const bool edge[4] = { round[0] != round[1], round[1] != round[3], round[2] != round[3], round[0] != round[2] };
+				const int32_t to[4] = { (int32_t)q - (int32_t)cu, (int32_t)q + 1, (int32_t)q + (int32_t)cu, (int32_t)q - 1 };
+				uint32_t count = 0;
+				for (uint32_t n = 0; n < 4; n++) {
+					if (edge[n]) {
+						if (count < 2)
+							links[q][count] = to[n];
+						count++;
+					}
+				}
+				turns[q] = count != 2 ? 0 : (edge[0] && edge[2]) || (edge[1] && edge[3]) ? 1 : 2;
+			}
+		}
+		float (*const moved)[2] = need(corners * sizeof moved[0]);
+		memcpy(moved, corner, corners * sizeof moved[0]);
+		for (size_t q = 0; q < corners; q++) {
+			if (turns[q] != 2 || on_edge[q] == 2)
+				continue;
+			const int32_t p = links[q][0], n = links[q][1];
+			if (p < 0 || n < 0 || p >= (int32_t)corners || n >= (int32_t)corners || (turns[p] != 2 && turns[n] != 2))
+				continue;
+			moved[q][0] = (corner[p][0] + 2.0f * corner[q][0] + corner[n][0]) * 0.25f;
+			moved[q][1] = (corner[p][1] + 2.0f * corner[q][1] + corner[n][1]) * 0.25f;
+		}
+		memcpy(corner, moved, corners * sizeof moved[0]);
+		free(moved);
+		free(links);
+		free(turns);
 	}
 
 	Mesh *mesh = into;
@@ -1084,6 +1436,8 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 	mesh_picture_origin = vec3(lot->mx, land_at(lot->mx, lot->mz), lot->mz);
 	const float *const tint = STUCCO[hash((uint32_t)lot->id) % (sizeof STUCCO / sizeof STUCCO[0])];
 	const bool big = lot->area > 9000.0f;
+	walls_kind = open || into ? WALLS_BARE : lot->parking ? WALLS_DECKS : big ? WALLS_HALL : WALLS_ROOMS;
+	walls_period = c <= 1.0f ? 3 : 2;
 	const float *const wall_tint = open ? DECK : big ? SALMON : tint;
 	for (uint32_t j = 0; j < nv; j++) {
 		for (uint32_t i = 0; i < nu; i++) {
@@ -1145,7 +1499,7 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 						wall_quad(mesh, set_materials.stucco, TRIM, a, b, a.y - 0.3f, b.y - 0.3f, a.y, b.y, outward);
 					else
 						wall_of(mesh, into != NULL, a, b, ground[s] - 1.0f, ground[(s + 1) % 4] - 1.0f, a.y, b.y, outward, wall_tint,
-							true);
+							true, s % 2 ? j : i);
 					continue;
 				}
 				const size_t p = (size_t)pj * nu + pi;
@@ -1154,7 +1508,7 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 				// The lower roof's heights at these two corners are its own cells' round them; its own middle does.
 				const float foot = ground[s] * 0.5f + ground[(s + 1) % 4] * 0.5f + high[p];
 				wall_of(mesh, into != NULL, a, b, fminf(foot, a.y), fminf(foot, b.y), a.y, b.y, outward,
-					high[k] > 22.0f ? CREAM : wall_tint, false);
+					high[k] > 22.0f ? CREAM : wall_tint, false, 0);
 			}
 		}
 	}
@@ -1167,8 +1521,10 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 	free(roots);
 	if (into)
 		return;
+	// A level roof and a plain wall need few of their cells' triangles.
+	mesh_tidy(mesh, 0.02f);
 	const uint32_t triangles = mesh_triangles(mesh);
-	uint32_t far = triangles / 8;
+	uint32_t far = triangles / 4;
 	far = far < 80 ? 80 : far > 3500 ? 3500 : far;
 	mesh_finish(mesh, 0, far);
 	object_place(mesh, vec3(0.0f, 0.0f, 0.0f), 0.0f, 1.0f, 0, NULL, 0.0f);
@@ -1453,6 +1809,10 @@ static void lot_build(const Lot *lot, bool open)
 	count_plain++;
 }
 
+// What looking at the place told that no survey says: the building that holds each of these spots, degrees north
+// and east, is a place cars are parked in, floor over floor.
+static const double PARKING[][2] = { { 36.135748, -115.084879 } };
+
 static void buildings_build(void)
 {
 	built = need((size_t)CELLS * CELLS);
@@ -1463,7 +1823,8 @@ static void buildings_build(void)
 	for (uint32_t w = 0; w < survey.way_count; w++) {
 		const Way *const way = &survey.ways[w];
 		char kind[48];
-		if (!way->closed || way->count < 3 || fabsf(way->area) < 12.0f || !way_tag(way, "building", kind, sizeof kind))
+		if (!way->closed || way->count < 3 || fabsf(way->area) < 12.0f || !way_tag(way, "building", kind, sizeof kind) ||
+			!strcmp(kind, "no"))
 			continue;
 		Lot lot;
 		if (!lot_measure(way, &lot) || lot.edge < -RING)
@@ -1484,6 +1845,13 @@ static void buildings_build(void)
 		if (lot.tall > tallest) {
 			tallest = lot.tall;
 			tallest_id = way->id;
+		}
+		char parked[32];
+		lot.parking = !strcmp(kind, "parking") || way_tag(way, "parking", parked, sizeof parked);
+		for (uint32_t n = 0; n < sizeof PARKING / sizeof PARKING[0]; n++) {
+			float x, z;
+			survey_place(PARKING[n][0], PARKING[n][1], &x, &z);
+			lot.parking = lot.parking || way_holds(way, x, z);
 		}
 		lot_build(&lot, !strcmp(kind, "roof") || !strcmp(kind, "carport"));
 		outlined++;
@@ -1597,6 +1965,11 @@ static void buildings_build(void)
 		if (lot.tall > tallest) {
 			tallest = lot.tall;
 			tallest_id = -(int64_t)label;
+		}
+		for (uint32_t n = 0; n < sizeof PARKING / sizeof PARKING[0]; n++) {
+			float x, z;
+			survey_place(PARKING[n][0], PARKING[n][1], &x, &z);
+			lot.parking = lot.parking || lot_holds(&lot, x, z);
 		}
 		lot_build(&lot, false);
 		scanned++;
@@ -1759,28 +2132,58 @@ void city_build(const char *assets, float (*height)(float x, float z), PackHeade
 			light_cover_high[1] = fmaxf(light_cover_high[1], height(x, z));
 		}
 	}
+	// The start: open ground well inside the border with the most room round it, not far from the border's middle,
+	// looking at the tallest thing inside the border.
 	float start_x = bx, start_z = bz;
-	bool found = false;
-	for (float reach = 0.0f; reach < 200.0f && !found; reach += 3.0f) {
-		for (float turn = 0.0f; turn < 2.0f * PI && !found; turn += 0.2f) {
-			const float x = bx + cosf(turn) * reach, z = bz + sinf(turn) * reach;
-			bool open = survey_border_distance(x, z) > 20.0f;
-			for (float dz = -5.0f; dz <= 5.0f && open; dz += 1.0f)
-				for (float dx = -5.0f; dx <= 5.0f && open; dx += 1.0f) {
-					const int32_t cell = cell_of(x + dx, z + dz);
-					open = cell >= 0 && !built[cell] && tops[cell] < 0.4f;
+	float best = -1e30f;
+	for (float z = light_cover_low[2]; z <= light_cover_high[2]; z += 6.0f) {
+		for (float x = light_cover_low[0]; x <= light_cover_high[0]; x += 6.0f) {
+			if (survey_border_distance(x, z) < 40.0f || cell_of(x, z) < 0)
+				continue;
+			float room = 60.0f;
+			for (float dz = -60.0f; dz <= 60.0f; dz += 3.0f) {
+				for (float dx = -60.0f; dx <= 60.0f; dx += 3.0f) {
+					const float far = hypotf(dx, dz);
+					if (far >= room)
+						continue;
+					const int32_t at = cell_of(x + dx, z + dz);
+					if (at < 0 || built[at] || tops[at] > 2.0f)
+						room = far;
 				}
-			if (open) {
+			}
+			const float score = room - 0.12f * hypotf(x - bx, z - bz);
+			if (room >= 9.0f && score > best) {
+				best = score;
 				start_x = x;
 				start_z = z;
-				found = true;
 			}
 		}
 	}
 	header->start[0] = start_x;
 	header->start[1] = height(start_x, start_z);
 	header->start[2] = start_z;
-	header->start_yaw = 0.0f;
-	printf("bake: the border's middle is at %.0f, %.0f; the start is on open ground at %.0f, %.0f, %.1f m up\n",
-		(double)bx, (double)bz, (double)start_x, (double)start_z, (double)header->start[1]);
+	// The tallest thing inside the border: the highest place whose neighbours are as high.
+	float landmark_tall = 0.0f;
+	float landmark[2] = { bx, bz };
+	for (float z = light_cover_low[2]; z <= light_cover_high[2]; z += 4.0f) {
+		for (float x = light_cover_low[0]; x <= light_cover_high[0]; x += 4.0f) {
+			if (survey_border_distance(x, z) < 0.0f)
+				continue;
+			float least = 1e30f;
+			for (uint32_t k = 0; k < 5; k++) {
+				static const float round[5][2] = { { 0.0f, 0.0f }, { 4.0f, 0.0f }, { -4.0f, 0.0f }, { 0.0f, 4.0f }, { 0.0f, -4.0f } };
+				const int32_t at = cell_of(x + round[k][0], z + round[k][1]);
+				least = fminf(least, at >= 0 ? tops[at] : 0.0f);
+			}
+			if (least > landmark_tall) {
+				landmark_tall = least;
+				landmark[0] = x;
+				landmark[1] = z;
+			}
+		}
+	}
+	header->start_yaw = landmark_tall > 0.0f ? atan2f(landmark[1] - start_z, landmark[0] - start_x) : 0.0f;
+	printf("bake: the border's middle is at %.0f, %.0f; the start is on open ground at %.0f, %.0f, %.1f m up, looking at "
+		"what stands %.0f m tall at %.0f, %.0f\n", (double)bx, (double)bz, (double)start_x, (double)start_z,
+		(double)header->start[1], (double)landmark_tall, (double)landmark[0], (double)landmark[1]);
 }

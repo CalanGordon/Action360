@@ -341,6 +341,36 @@ static uint32_t simplify(const Part *part, const uint32_t *from, uint32_t from_c
 	return (uint32_t)count;
 }
 
+void mesh_tidy(Mesh *mesh, float metres)
+{
+	for (uint32_t p = 0; p < mesh->part_count; p++) {
+		Part *const part = &mesh->parts[p];
+		if (part->index_count < 12)
+			continue;
+		uint32_t *const remap = need(part->vertex_count * sizeof remap[0]);
+		const size_t unique = meshopt_generateVertexRemap(remap, part->indices, part->index_count, part->vertices,
+			part->vertex_count, sizeof part->vertices[0]);
+		Vertex *const joined = need(unique * sizeof joined[0]);
+		meshopt_remapVertexBuffer(joined, part->vertices, part->vertex_count, sizeof part->vertices[0], remap);
+		meshopt_remapIndexBuffer(part->indices, part->indices, part->index_count, remap);
+		free(remap);
+		free(part->vertices);
+		part->vertices = joined;
+		part->vertex_count = part->vertex_room = (uint32_t)unique;
+		// The edge of a part stays as it is, so that it still meets the part beside it corner for corner.
+		const float scale = meshopt_simplifyScale(&part->vertices[0].p[0], part->vertex_count, sizeof part->vertices[0]);
+		uint32_t *const fewer = need(part->index_count * sizeof fewer[0]);
+		const size_t count = meshopt_simplify(fewer, part->indices, part->index_count, &part->vertices[0].p[0],
+			part->vertex_count, sizeof part->vertices[0], 0, scale > 0.0f ? metres / scale : 0.0f, meshopt_SimplifyLockBorder,
+			NULL);
+		if (count >= 3 && count < part->index_count) {
+			memcpy(part->indices, fewer, count * sizeof fewer[0]);
+			part->index_count = (uint32_t)count;
+		}
+		free(fewer);
+	}
+}
+
 void mesh_finish(Mesh *mesh, uint32_t near_triangles, uint32_t far_triangles)
 {
 	const uint32_t whole = mesh_triangles(mesh);

@@ -182,7 +182,6 @@ static bool make_sky(Ground *ground)
 	return true;
 }
 
-// A baked picture into a texture: all its levels, the largest first (tools/bake.c).
 static bool make_shaders(Ground *ground)
 {
 	NTSTATUS status = xsdk_shader_load(&ground->vertex, ground_vert.container, ground_vert.container_bytes);

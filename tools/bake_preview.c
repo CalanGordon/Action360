@@ -17,6 +17,7 @@ enum {
 };
 #define FIELD 0.96f
 #define NEAR 0.15f
+#define PI 3.14159265f
 // What a photograph from the air is taken down by to stand for the colour of what it shows, its own daylight out.
 #define PHOTO_GAIN 0.62f
 
@@ -37,6 +38,8 @@ typedef struct {
 	bool cut;
 	bool glass;
 	bool two_sided;
+	// The land, which has a look of its own.
+	bool ground;
 } Look;
 
 static float *colours;
@@ -49,8 +52,13 @@ static Vec3 sun;
 
 static const float SUNLIGHT[3] = { 3.0f, 2.75f, 2.4f };
 static const float SKYLIGHT[3] = { 0.50f, 0.63f, 0.86f };
-static const float HAZE[3] = { 0.66f, 0.74f, 0.86f };
-static const float ZENITH[3] = { 0.16f, 0.32f, 0.68f };
+static const float MIRROR[3] = { 0.62f, 0.80f, 1.10f };
+// How much of the sun's light its glow in the haze toward it is, and how much wider the grain's second laying.
+#define GLOW 0.16f
+#define GRAIN_WIDE 9.3f
+static float haze[3];
+static Picture grains[12];
+static uint32_t grain_count;
 
 static void to_clip(Corner *corner)
 {
@@ -73,8 +81,79 @@ static Corner between(const Corner *a, const Corner *b, float t)
 	return c;
 }
 
+// The air between the eye and a place: the sky's colour at the horizon, brighter toward the sun (src/shaders).
+static void air(Vec3 look_to, float distance, float colour[3])
+{
+	const float toward = fmaxf(vec3_dot(look_to, sun), 0.0f);
+	const float toward8 = powf(toward, 8.0f);
+	const float thick = 1.0f - expf(-distance * pack->haze_per_metre);
+	for (uint32_t k = 0; k < 3; k++)
+		colour[k] += (haze[k] + SUNLIGHT[k] * GLOW * toward8 - colour[k]) * thick;
+}
+
+// The grain where one pixel takes in so many of its texels, as the console's smaller pictures of it give.
+static void grain_at(float u, float v, float texels, float rgba[4])
+{
+	float level = texels > 1.0f ? log2f(texels) : 0.0f;
+	level = level > (float)(grain_count - 1) ? (float)(grain_count - 1) : level;
+	const uint32_t first = (uint32_t)level;
+	const uint32_t second = first + 1 < grain_count ? first + 1 : first;
+	const float t = level - (float)first;
+	float a[4], b[4];
+	picture_sample(&grains[first], u - floorf(u), v - floorf(v), a);
+	picture_sample(&grains[second], u - floorf(u), v - floorf(v), b);
+	for (uint32_t k = 0; k < 4; k++)
+		rgba[k] = a[k] + (b[k] - a[k]) * t;
+}
+
+// The land as src/shaders/ground.frag draws it: the photographs from the air, the grain over them, the sun's
+// picture and the shade of what stands round.
+static void shade_land(const Corner *at, float distance, float out[3])
+{
+	const float x = at->world[0], z = at->world[2];
+	const Vec3 place = vec3(x, at->world[1], z);
+	const Vec3 look_from = vec3_normalize(vec3_sub(view_eye, place));
+	float far_photo[4], near_photo[4], kinds[4];
+	picture_sample(&textures[pack->ground_far].picture, x / WORLD_SIZE, z / WORLD_SIZE, far_photo);
+	float iu = (x - pack->ground_near_first) / pack->ground_near_side;
+	float iv = (z - pack->ground_near_first) / pack->ground_near_side;
+	const float margin = fminf(fminf(iu, 1.0f - iu), fminf(iv, 1.0f - iv));
+	const float within = margin <= 0.0f ? 0.0f : margin * 24.0f > 1.0f ? 1.0f : margin * 24.0f;
+	iu = iu < 0.001f ? 0.001f : iu > 0.999f ? 0.999f : iu;
+	iv = iv < 0.001f ? 0.001f : iv > 0.999f ? 0.999f : iv;
+	picture_sample(&textures[pack->ground_near].picture, iu, iv, near_photo);
+	picture_sample(&textures[pack->ground_kinds].picture, iu, iv, kinds);
+	// How much ground a pixel takes in, as the console's filter has it: across the view, and a quarter of along it.
+	const float across = distance * 2.0f * tanf(FIELD * 0.5f) / (float)HIGH;
+	const float skim = fabsf(look_from.y) > 0.02f ? fabsf(look_from.y) : 0.02f;
+	const float taken = across * (0.25f / skim > 1.0f ? 0.25f / skim : 1.0f);
+	const float metres = pack->ground_grain_metres;
+	float fine[4], wide[4];
+	grain_at(x / metres, z / metres, taken / (metres / (float)grains[0].width), fine);
+	grain_at(x / (metres * GRAIN_WIDE), z / (metres * GRAIN_WIDE), taken / (metres * GRAIN_WIDE / (float)grains[0].width), wide);
+	const float share[4] = { 1.0f - kinds[0] - kinds[1] - kinds[2], kinds[0], kinds[1], kinds[2] };
+	float f = -1.0f, w = -1.0f;
+	for (uint32_t k = 0; k < 4; k++) {
+		f += share[k] * fine[k] * 2.0f;
+		w += share[k] * wide[k] * 2.0f;
+	}
+	const float grained = 1.0f + (f + w * 0.6f + f * w) * within;
+	const float sky_seen = 1.0f + (kinds[3] - 1.0f) * within;
+	const float lit = light_sun(pack, sun_picture, vec3_add(place, vec3(0.0f, pack->shadow_lift, 0.0f)));
+	const float sunned = (sun.y > 0.0f ? sun.y : 0.0f) * lit;
+	for (uint32_t k = 0; k < 3; k++) {
+		const float screen = (far_photo[k] + (near_photo[k] - far_photo[k]) * within) * PHOTO_GAIN * grained;
+		out[k] = screen * screen * (SUNLIGHT[k] * sunned + SKYLIGHT[k] * sky_seen);
+	}
+	air(vec3_scale(look_from, -1.0f), distance, out);
+}
+
 static void shade(const Corner *at, const Look *look, float distance, float out[3])
 {
+	if (look->ground) {
+		shade_land(at, distance, out);
+		return;
+	}
 	float texel[4];
 	picture_sample(distance < 30.0f || look->picture->width > 2048 ? look->picture : look->small, at->uv[0], at->uv[1], texel);
 	Vec3 normal = vec3_normalize(vec3(at->normal[0], at->normal[1], at->normal[2]));
@@ -87,7 +166,6 @@ static void shade(const Corner *at, const Look *look, float distance, float out[
 	const float facing = vec3_dot(normal, sun);
 	const float sunned = (facing > 0.0f ? facing : 0.0f) * lit;
 	const float skyed = at->sky * (0.6f + 0.4f * normal.y);
-	const float thick = 1.0f - expf(-distance * 0.0011f);
 	for (uint32_t k = 0; k < 3; k++) {
 		const float screen = texel[k] * look->tint[k];
 		float colour = screen * screen * (1.0f - 0.93f * at->soot);
@@ -95,10 +173,11 @@ static void shade(const Corner *at, const Look *look, float distance, float out[
 		if (look->glass) {
 			const float skim = 1.0f - fabsf(vec3_dot(normal, look_from));
 			const float mirror = 0.25f + 0.75f * skim * skim * skim;
-			colour = colour * (1.0f - mirror) + (ZENITH[k] * 0.6f + HAZE[k] * 0.6f) * mirror;
+			colour = colour * (1.0f - mirror) + MIRROR[k] * mirror;
 		}
-		out[k] = colour + (HAZE[k] * 1.6f - colour) * thick;
+		out[k] = colour;
 	}
+	air(vec3_scale(look_from, -1.0f), distance, out);
 }
 
 static void triangle(const Corner *a, const Corner *b, const Corner *c, const Look *look)
@@ -207,6 +286,7 @@ static void draw_mesh(const Mesh *mesh, const float rows[3][4], const float obje
 		look.cut = (material->flags & PACK_CUT) != 0;
 		look.glass = (material->flags & PACK_GLASS) != 0;
 		look.two_sided = (material->flags & PACK_TWO_SIDED) != 0;
+		look.ground = false;
 		for (uint32_t i = 0; i + 2 < part->index_count; i += 3) {
 			Corner corners[3];
 			for (uint32_t k = 0; k < 3; k++) {
@@ -245,7 +325,7 @@ static void draw_land(float (*height)(float x, float z))
 		const float side = pass ? pack->ground_near_side : size;
 		const float step = pass ? 4.0f : 16.0f;
 		const Picture *const picture = &textures[pass ? pack->ground_near : pack->ground_far].picture;
-		const Look look = { picture, picture, { PHOTO_GAIN, PHOTO_GAIN, PHOTO_GAIN }, false, false, false };
+		const Look look = { picture, picture, { PHOTO_GAIN, PHOTO_GAIN, PHOTO_GAIN }, false, false, false, true };
 		const int32_t count = (int32_t)(side / step);
 		for (int32_t j = 0; j < count; j++) {
 			for (int32_t i = 0; i < count; i++) {
@@ -285,18 +365,26 @@ static void shot(const char *folder, const char *name, Vec3 eye, Vec3 target, fl
 	const Vec3 right = vec3_normalize(vec3_cross(forward, vec3(0.0f, 1.0f, 0.0f)));
 	const Vec3 up = vec3_cross(right, forward);
 	const float tangent = tanf(FIELD * 0.5f);
+	const Picture *const sky = &textures[pack->sky].picture;
 	for (uint32_t py = 0; py < HIGH; py++) {
 		for (uint32_t px = 0; px < WIDE; px++) {
 			const float nx = (((float)px + 0.5f) / (float)WIDE * 2.0f - 1.0f) * tangent * (float)WIDE / (float)HIGH;
 			const float ny = (1.0f - ((float)py + 0.5f) / (float)HIGH * 2.0f) * tangent;
 			const Vec3 ray = vec3_normalize(vec3_add(forward, vec3_add(vec3_scale(right, nx), vec3_scale(up, ny))));
-			float low = 1.0f - (ray.y > 0.0f ? ray.y : 0.0f);
-			low = low * low * low * low;
-			const float toward = fmaxf(vec3_dot(ray, sun), 0.0f);
-			const float glow = powf(toward, 8.0f) * 0.35f + powf(toward, 900.0f) * 12.0f;
+			// The sky's photograph, as src/shaders/sky.vert lays it: round from north turning east, down from straight up.
+			float round = atan2f(ray.x, -ray.z) / (2.0f * PI);
+			round -= floorf(round);
+			const float rise = asinf(ray.y < -1.0f ? -1.0f : ray.y > 1.0f ? 1.0f : ray.y);
+			float down = (1.0f - rise / (PI * 0.5f)) / (1.0f + pack->sky_under);
+			down = down < 0.001f ? 0.001f : down > 0.999f ? 0.999f : down;
+			float texel[4];
+			picture_sample(sky, round, down, texel);
 			const size_t pixel = (size_t)py * WIDE + px;
-			for (uint32_t k = 0; k < 3; k++)
-				colours[pixel * 3 + k] = (ZENITH[k] + (HAZE[k] - ZENITH[k]) * low) * 1.6f + SUNLIGHT[k] * glow * 0.4f;
+			for (uint32_t k = 0; k < 3; k++) {
+				// What the screen's curve brings back to the photograph's own colour.
+				const float shown = texel[k] > 0.97f ? 0.97f : texel[k];
+				colours[pixel * 3 + k] = shown * shown / (0.9775f - 0.85f * shown * shown);
+			}
 			depths[pixel] = 0.0f;
 		}
 	}
@@ -334,6 +422,27 @@ void preview_draw(const char *folder, const PackHeader *header, const uint16_t *
 	sun = vec3(header->sun[0], header->sun[1], header->sun[2]);
 	colours = need((size_t)WIDE * HIGH * 3 * sizeof colours[0]);
 	depths = need((size_t)WIDE * HIGH * sizeof depths[0]);
+	// The air's colour as light: what the screen's curve brings back to the sky's at the horizon (src/scene.c).
+	for (uint32_t k = 0; k < 3; k++) {
+		const float shown = header->sky_horizon[k] < 0.05f ? 0.05f : header->sky_horizon[k] > 0.97f ? 0.97f : header->sky_horizon[k];
+		haze[k] = shown * shown / (0.9775f - 0.85f * shown * shown);
+	}
+	// The grain and its smaller pictures, each half the one before.
+	grains[0] = textures[header->ground_grain].picture;
+	grain_count = 1;
+	while (grain_count < 12 && grains[grain_count - 1].width > 1) {
+		grains[grain_count] = picture_half(&grains[grain_count - 1], false);
+		grain_count++;
+	}
+	// The cleaned photograph of the middle of the map, as it is.
+	{
+		Picture cleaned = picture_fit(&textures[header->ground_near].picture, 2048, false);
+		char path[1024];
+		snprintf(path, sizeof path, "%s/preview_ground.jpg", folder);
+		picture_save(&cleaned, path);
+		picture_free(&cleaned);
+		printf("bake: drew %s\n", path);
+	}
 	const float m = WORLD_SIZE * 0.5f;
 	// Each a place to stand and a place to look at, both as metres east and south of the world's middle and up from the
 	// ground there. The first stands at the start.
@@ -344,23 +453,28 @@ void preview_draw(const char *folder, const PackHeader *header, const uint16_t *
 	} shots[] = {
 		{ "1_start", { 0.0f, 1.8f, 0.0f }, { 56.0f, 25.0f, -36.0f } },
 		{ "2_air", { -420.0f, 320.0f, 480.0f }, { 40.0f, 0.0f, -40.0f } },
-		{ "3_plan", { 30.0f, 880.0f, -15.0f }, { 30.0f, 0.0f, -20.0f } },
+		{ "3_plan", { 30.0f, 700.0f, -15.0f }, { 30.0f, 0.0f, -20.0f } },
 		{ "4_lot", { -90.0f, 1.8f, -40.0f }, { 55.0f, 14.0f, -30.0f } },
 		{ "5_garage", { 40.0f, 1.8f, -150.0f }, { 118.0f, 8.0f, -225.0f } },
-		{ "6_houses", { -120.0f, 1.8f, -215.0f }, { -82.0f, 3.0f, -277.0f } },
+		{ "6_houses", { -150.0f, 14.0f, -180.0f }, { -82.0f, 3.0f, -277.0f } },
 		{ "7_highway", { 41.0f, 1.8f, 245.0f }, { -162.0f, 3.0f, 24.0f } },
 		{ "8_edge", { 300.0f, 1.8f, 0.0f }, { 420.0f, 2.0f, 10.0f } },
 		{ "9_far", { -250.0f, 60.0f, 300.0f }, { 300.0f, 10.0f, -300.0f } },
 	};
 	for (uint32_t s = 0; s < sizeof shots / sizeof shots[0]; s++) {
 		Vec3 eye = vec3(m + shots[s].eye[0], 0.0f, m + shots[s].eye[2]);
+		const Vec3 ahead = vec3(cosf(header->start_yaw), 0.0f, sinf(header->start_yaw));
 		if (s == 0)
-			eye = vec3(header->start[0] - 9.0f, 0.0f, header->start[2] + 6.0f);
+			eye = vec3(header->start[0] - ahead.x * 11.0f - ahead.z * 3.5f, 0.0f, header->start[2] - ahead.z * 11.0f + ahead.x * 3.5f);
 		eye.y = height(eye.x, eye.z) + shots[s].eye[1];
-		const Vec3 target = vec3(m + shots[s].target[0], height(m + shots[s].target[0], m + shots[s].target[2]) +
+		Vec3 target = vec3(m + shots[s].target[0], height(m + shots[s].target[0], m + shots[s].target[2]) +
 			shots[s].target[1], m + shots[s].target[2]);
+		if (s == 0)
+			target = vec3(header->start[0] + ahead.x * 60.0f, header->start[1] + 9.0f, header->start[2] + ahead.z * 60.0f);
 		shot(folder, shots[s].name, eye, target, height);
 	}
+	for (uint32_t l = 1; l < grain_count; l++)
+		picture_free(&grains[l]);
 	free(colours);
 	free(depths);
 }

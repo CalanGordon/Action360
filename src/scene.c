@@ -43,7 +43,6 @@ static const float GRAIN = 1.0f;
 static const float GRAIN_RELIEF = 0.55f;
 // How much of the sun's light its glow in the haze toward it is.
 static const float GLOW = 0.16f;
-static const float HAZE_PER_METRE = 1.0f / 1500.0f;
 // How much of full shadow a metre of the tank in the sun's way is.
 static const float BOX_SOFTNESS = 2.5f;
 // The wind: the way it blows, and the most it moves a leaf, metres; how many sways a second.
@@ -447,7 +446,7 @@ void scene_begin(Scene *scene, const GroundView *view, float seconds, bool plain
 	float *const light = scene->light;
 	const float first[7 * 4] = {
 		view->eye.x, view->eye.y, view->eye.z, 0.0f,
-		header->sun[0], header->sun[1], header->sun[2], HAZE_PER_METRE,
+		header->sun[0], header->sun[1], header->sun[2], header->haze_per_metre,
 		SUNLIGHT[0], SUNLIGHT[1], SUNLIGHT[2], header->shadow_bias,
 		SKYLIGHT[0], SKYLIGHT[1], SKYLIGHT[2], header->shadow_lift,
 		scene->haze[0], scene->haze[1], scene->haze[2], 1.0f / (float)header->shadow_width,

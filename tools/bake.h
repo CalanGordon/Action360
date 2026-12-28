@@ -180,6 +180,9 @@ void mesh_transform(Mesh *mesh, const float rows[3][4]);
 // Joins vertices that are the same, orders the triangles for the GPU, and gives the mesh a far form of about
 // far_triangles, its near form brought down to near_triangles first where it has more; 0 leaves a form as it is.
 void mesh_finish(Mesh *mesh, uint32_t near_triangles, uint32_t far_triangles);
+// Before mesh_finish: takes out of each part the triangles that add nothing to its shape, a level roof's or a plain
+// wall's, leaving the part's own edge alone and moving nothing further than metres.
+void mesh_tidy(Mesh *mesh, float metres);
 // The ball and the box round it.
 void mesh_bounds(Mesh *mesh);
 uint32_t mesh_triangles(const Mesh *mesh);
