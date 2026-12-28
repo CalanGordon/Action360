@@ -402,7 +402,7 @@ static float smoke_ground(void *context, float x, float z)
 static void draw_smoke(const Smoke *smoke, Vec3 eye, Vec3 forward, Vec3 right, Vec3 up)
 {
 	static SmokeSprite sprites[SMOKE_PUFFS];
-	const uint32_t count = smoke_sprites(smoke, eye, forward, 50.0f, 15.0f, 0.14f, sprites, SMOKE_PUFFS);
+	const uint32_t count = smoke_sprites(smoke, eye, forward, 50.0f, 15.0f, SMOKE_MERGE_ANGLE, sprites, SMOKE_PUFFS);
 	const Picture *const lit = &textures[pack->smoke_lit].picture;
 	const Picture *const lit_too = &textures[pack->smoke_lit_too].picture;
 	const float tangent = tanf(FIELD * 0.5f);
@@ -626,10 +626,41 @@ void preview_draw(const char *folder, const PackHeader *header, const uint16_t *
 		snprintf(name, sizeof name, "hit_%u", (unsigned)(h + 1));
 		shot(folder, name, hurts[h].eye, hurts[h].target, height, &hurts[h], NULL);
 	}
+	// The clouds smoke is drawn with (tools/bake_smoke.c), all sixteen, pale and lit from the upper right and a little
+	// from the front, over a plain sky: what a single puff looks like.
+	{
+		const Picture *const lit = &textures[header->smoke_lit].picture;
+		const Picture *const lit_too = &textures[header->smoke_lit_too].picture;
+		Picture sheet = picture_new(1024, 1024);
+		static const float behind[3] = { 0.23f, 0.36f, 0.58f };
+		// How much of the sun comes from the right, the top and the front: a unit vector's parts, squared.
+		static const float from[3] = { 0.40f, 0.40f, 0.20f };
+		for (uint32_t y = 0; y < 1024; y++) {
+			for (uint32_t x = 0; x < 1024; x++) {
+				float first[4], second[4];
+				picture_sample(lit, ((float)x + 0.5f) / 1024.0f, ((float)y + 0.5f) / 1024.0f, first);
+				picture_sample(lit_too, ((float)x + 0.5f) / 1024.0f, ((float)y + 0.5f) / 1024.0f, second);
+				const float sun_share = from[0] * first[0] * first[0] + from[1] * first[1] * first[1] + from[2] * second[2] * second[2];
+				const float sky_share = 0.62f * first[1] * first[1] + 0.063f * (first[0] * first[0] + first[1] * first[1] +
+					first[2] * first[2] + second[0] * second[0] + second[1] * second[1] + second[2] * second[2]);
+				for (uint32_t k = 0; k < 3; k++) {
+					const float shade = 0.72f * (SUNLIGHT[k] * sun_share + SKYLIGHT[k] * sky_share);
+					const float shown = behind[k] + (curve(shade) - behind[k]) * first[3];
+					sheet.rgba[((size_t)y * 1024 + x) * 4 + k] = (uint8_t)(fminf(fmaxf(shown, 0.0f), 1.0f) * 255.0f + 0.5f);
+				}
+				sheet.rgba[((size_t)y * 1024 + x) * 4 + 3] = 255;
+			}
+		}
+		char path[1024];
+		snprintf(path, sizeof path, "%s/preview_smoke_shapes.jpg", folder);
+		picture_save(&sheet, path);
+		picture_free(&sheet);
+		printf("bake: drew %s\n", path);
+	}
 	// Smoke and dust (src/smoke.h), run by the console's own rules for as long as each picture says and drawn as the
 	// console draws it. The tank's smoke shells from the start, seen from behind the tank and then from high to one
 	// side, where most of the screen lies past the near radius; a shell's burst on the first building the trial hit,
-	// a third of a second on; and the fire of a building brought down, half a minute on.
+	// a tenth of a second on; and a fire before the next, half a minute on.
 	{
 		static Smoke smoke;
 		smoke_height = height;
@@ -654,7 +685,7 @@ void preview_draw(const char *folder, const PackHeader *header, const uint16_t *
 			back = vec3_normalize(back);
 			smoke_start(&smoke, wind, smoke_ground, NULL);
 			smoke_burst(&smoke, vec3_add(hurts[0].target, vec3_scale(back, 0.3f)), back, dust);
-			for (uint32_t step = 0; step < 20; step++)
+			for (uint32_t step = 0; step < 6; step++)
 				smoke_step(&smoke, 1.0f / 60.0f);
 			shot(folder, "smoke_3", hurts[0].eye, hurts[0].target, height, &hurts[0], &smoke);
 			const uint32_t burnt = hurt_count > 1 ? 1 : 0;
@@ -662,9 +693,9 @@ void preview_draw(const char *folder, const PackHeader *header, const uint16_t *
 			foot.y = height(foot.x, foot.z);
 			Vec3 off = vec3_sub(hurts[burnt].eye, hurts[burnt].target);
 			off.y = 0.0f;
-			// The fire is inside what was hit, four metres behind the face the trial hit.
+			// The fire is before the face the trial hit, three metres out.
 			smoke_start(&smoke, wind, smoke_ground, NULL);
-			smoke_fire(&smoke, vec3_sub(foot, vec3_scale(vec3_normalize(off), 4.0f)), 6.0f, 0.0f, 60.0f);
+			smoke_fire(&smoke, vec3_add(foot, vec3_scale(vec3_normalize(off), 3.0f)), 5.0f, 0.0f, 60.0f);
 			for (uint32_t step = 0; step < 30 * 30; step++)
 				smoke_step(&smoke, 1.0f / 30.0f);
 			eye = vec3_add(hurts[burnt].target, vec3_scale(off, 2.6f));

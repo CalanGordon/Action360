@@ -429,6 +429,15 @@ static float smoke_fill(const SmokeSprite *sprites, uint32_t count, Vec3 eye, Ve
 	return fill;
 }
 
+// The most any one of a view's sprites hides.
+static float smoke_thickest(const SmokeSprite *sprites, uint32_t count)
+{
+	float thickest = 0.0f;
+	for (uint32_t i = 0; i < count; i++)
+		thickest = sprites[i].alpha > thickest ? sprites[i].alpha : thickest;
+	return thickest;
+}
+
 // A merging angle no puff reaches.
 static const float NEVER_MERGE = 1000.0f;
 
@@ -441,10 +450,10 @@ static void check_smoke(void)
 	smoke_start(&smoke, vec3(1.2f, 0.0f, 0.6f), flat_ground, NULL);
 	check("smoke: there is none until something makes it", smoke_count(&smoke) == 0);
 	smoke_burst(&smoke, vec3(0.0f, 1.0f, 0.0f), vec3(0.0f, 1.0f, 0.0f), dust);
-	check("smoke: a burst is a flash, five puffs of smoke and nine of dust", smoke_count(&smoke) == 15);
+	check("smoke: a burst is a flash, seven puffs of smoke and ten of dust", smoke_count(&smoke) == SMOKE_BURST_PUFFS);
 	smoke_run(&smoke, 1.0f);
 	check("smoke: a second on the flash has gone and the rest hang, over the ground",
-		smoke_count(&smoke) == 14 && smoke_sound(&smoke, &highest) && highest > 1.5f);
+		smoke_count(&smoke) == SMOKE_BURST_PUFFS - 1 && smoke_sound(&smoke, &highest) && highest > 1.5f);
 	smoke_run(&smoke, 9.0f);
 	check("smoke: ten seconds on the burst has cleared", smoke_count(&smoke) == 0);
 
@@ -453,7 +462,26 @@ static void check_smoke(void)
 	smoke_run(&smoke, 3.0f);
 	check("smoke: the dust of a wall hangs low", smoke_count(&smoke) == 12 && smoke_sound(&smoke, &highest) && highest < 6.0f);
 	smoke_run(&smoke, 8.0f);
-	check("smoke: and is gone in ten seconds", smoke_count(&smoke) == 0);
+	check("smoke: and is gone in eleven seconds", smoke_count(&smoke) == 0);
+
+	// Puffs that are large to the eye are drawn as fewer, thicker ones. Where that has only begun, with a thin cloud of
+	// dust a little way off, what is drawn stops as much light as the whole cloud did.
+	smoke_dust(&smoke, vec3(0.0f, 3.0f, 30.0f), vec3(10.0f, 2.0f, 4.0f), vec3(0.0f, 0.0f, 0.0f), dust, 480);
+	smoke_run(&smoke, 4.0f);
+	{
+		const Vec3 from = vec3(0.0f, 2.0f, 0.0f), ahead = vec3(0.0f, 0.0f, 1.0f);
+		const uint32_t whole_count = smoke_sprites(&smoke, from, ahead, 400.0f, 15.0f, NEVER_MERGE, sprites, SMOKE_PUFFS);
+		const float whole_stops = smoke_stops(sprites, whole_count);
+		const float whole_thickest = smoke_thickest(sprites, whole_count);
+		const uint32_t merged_count = smoke_sprites(&smoke, from, ahead, 400.0f, 15.0f, 0.12f, sprites, SMOKE_PUFFS);
+		const float merged_stops = smoke_stops(sprites, merged_count);
+		const float merged_thickest = smoke_thickest(sprites, merged_count);
+		check("smoke: a cloud that is large to the eye is drawn with thicker puffs, which stop the light all of them did",
+			whole_count > 400 && merged_count > 100 && merged_thickest > whole_thickest * 1.3f &&
+				merged_stops > whole_stops * 0.7f && merged_stops < whole_stops * 1.4f);
+	}
+	smoke_run(&smoke, 8.0f);
+	check("smoke: and that dust too is gone", smoke_count(&smoke) == 0);
 
 	// A fire's smoke rises.
 	smoke_fire(&smoke, vec3(0.0f, 0.0f, 0.0f), 4.0f, 0.0f, 10.0f);
@@ -491,15 +519,7 @@ static void check_smoke(void)
 		mid_count <= near_count && mid_count >= far_count && mid_cover > near_cover * 0.7f && mid_cover < near_cover * 1.4f);
 	check("smoke: with room for fewer the nearest are kept",
 		smoke_sprites(&smoke, eye, forward, 400.0f, 15.0f, NEVER_MERGE, sprites, 40) == 40);
-	// Close to, puffs that are large to the eye are drawn as fewer, thicker ones. From a little way off, where that
-	// has only begun, they stop as much light between them as all of them did.
-	const uint32_t merged_count = smoke_sprites(&smoke, eye, forward, 400.0f, 15.0f, 0.05f, sprites, SMOKE_PUFFS);
-	const float merged_stops = smoke_stops(sprites, merged_count);
-	const uint32_t whole_count = smoke_sprites(&smoke, eye, forward, 400.0f, 15.0f, NEVER_MERGE, sprites, SMOKE_PUFFS);
-	const float whole_stops = smoke_stops(sprites, whole_count);
-	check("smoke: a cloud that is large to the eye is drawn with fewer puffs, which stop the light all of them did",
-		merged_count * 10 < whole_count * 9 && merged_stops > whole_stops * 0.7f && merged_stops < whole_stops * 1.4f);
-	// And from inside the cloud, where every puff about the eye would fill the screen, a few thick ones do.
+	// From inside the cloud, where every puff about the eye would fill the screen, a few thick ones do.
 	const Vec3 inside = vec3(26.0f, 2.0f, 36.0f), along = vec3(-1.0f, 0.0f, 0.0f);
 	const uint32_t thick_count = smoke_sprites(&smoke, inside, along, 400.0f, 15.0f, 0.14f, sprites, SMOKE_PUFFS);
 	const float thick_fill = smoke_fill(sprites, thick_count, inside, along);
@@ -511,8 +531,8 @@ static void check_smoke(void)
 	check("smoke: from inside a cloud fewer puffs are drawn, and they fill a third of what all of them would or less",
 		thin_count > 40 && thick_count * 3 < thin_count * 2 && thick_fill * 3.0f < thin_fill && thick_count > 0);
 	check("smoke: and those few are thick: nothing shows through the cloud about the eye", thickest > 0.9f);
-	smoke_run(&smoke, 30.0f);
-	check("smoke: forty seconds on the screen has gone", smoke_count(&smoke) == 0);
+	smoke_run(&smoke, 35.0f);
+	check("smoke: three quarters of a minute on the screen has gone", smoke_count(&smoke) == 0);
 
 	// More than there is room for: the oldest make way, and nothing breaks.
 	for (uint32_t i = 0; i < 200; i++)

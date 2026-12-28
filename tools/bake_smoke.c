@@ -29,9 +29,9 @@ enum {
 // How much light a length of thick smoke takes: through the cloud to the eye, and on the light's own way in, which
 // is less, as light scattered aside in smoke mostly finds its way on.
 static const float THICK = 4.2f;
-static const float SHADE = 2.1f;
+static const float SHADE = 3.0f;
 // The least of each light anywhere in a cloud: what has been scattered about it many times.
-static const float FLOOR = 0.07f;
+static const float FLOOR = 0.06f;
 
 static float lattice3(int32_t x, int32_t y, int32_t z, uint32_t seed)
 {
@@ -86,15 +86,19 @@ typedef struct {
 // How thick the smoke is at a place in a cloud's box, which runs from -1 to 1 each way: 0 to 1.
 static float thickness(const Blob *blobs, float x, float y, float z, uint32_t seed)
 {
+	// The air's own turning bends a cloud's billows: a place is pushed about before it is asked what is there.
+	const float wx = x + 0.16f * noise3(x * 1.3f + 7.1f, y * 1.3f, z * 1.3f, seed + 901u);
+	const float wy = y + 0.16f * noise3(x * 1.3f, y * 1.3f + 3.7f, z * 1.3f, seed + 902u);
+	const float wz = z + 0.16f * noise3(x * 1.3f, y * 1.3f, z * 1.3f + 5.3f, seed + 903u);
 	float shape = -1.0f;
 	for (uint32_t b = 0; b < BLOBS; b++) {
-		const float dx = x - blobs[b].x, dy = y - blobs[b].y, dz = z - blobs[b].z;
+		const float dx = wx - blobs[b].x, dy = wy - blobs[b].y, dz = wz - blobs[b].z;
 		const float in = 1.0f - sqrtf(dx * dx + dy * dy + dz * dz) / blobs[b].r;
 		shape = in > shape ? in : shape;
 	}
-	if (shape < -0.25f)
+	if (shape < -0.4f)
 		return 0.0f;
-	const float thick = (shape * 1.4f + billows(x * 2.4f, y * 2.4f, z * 2.4f, seed) * 0.6f - 0.12f) * 2.6f;
+	const float thick = (shape * 1.3f + billows(wx * 2.6f, wy * 2.6f, wz * 2.6f, seed) * 0.85f - 0.1f) * 2.6f;
 	// Nothing at the box's sides, whatever the noise says: a picture's edge must be clear.
 	const float side = fmaxf(fabsf(x), fabsf(y));
 	const float edge = side > 0.97f ? 0.0f : side > 0.82f ? (0.97f - side) / 0.15f : 1.0f;

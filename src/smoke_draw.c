@@ -23,10 +23,6 @@ _Static_assert((int)LIGHT_REGISTERS <= (int)SCENE_LIGHT_REGISTERS, "smoke.vert t
 _Static_assert(SMOKE_PUFFS * 6 <= 65535, "a draw takes 65,535 indices at the most, and they are 16 bits each");
 _Static_assert(SMOKE_SHAPES == SMOKE_SHAPES_ACROSS * SMOKE_SHAPES_ACROSS, "the puffs' pictures are a square of them");
 
-// How large a puff may be to the eye, its size over its distance, before it and those about it are drawn as fewer,
-// thicker ones: what a cloud the eye is in costs the GPU. To be tuned on the console.
-static const float MERGE_ANGLE = 0.14f;
-
 // smoke.vert's inputs, by location: the layout everything else has (src/scene.c), with other things in it.
 static const XsdkVertexElement layout[] = {
 	{ .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 0 },
@@ -136,7 +132,7 @@ SmokeDrawn smoke_draw(SmokeDraw *draw, const Scene *scene, const GroundView *vie
 	const PackHeader *const header = scene->header;
 	if (!draw->memory)
 		return drawn;
-	const uint32_t count = smoke_sprites(smoke, view->eye, view->forward, view->near_radius, view->blend, MERGE_ANGLE,
+	const uint32_t count = smoke_sprites(smoke, view->eye, view->forward, view->near_radius, view->blend, SMOKE_MERGE_ANGLE,
 		sprites, SMOKE_PUFFS);
 	if (!count)
 		return drawn;

@@ -26,6 +26,8 @@ enum {
 	// The puffs' pictures, in rows in one picture: this many a side, and in all.
 	SMOKE_SHAPES_ACROSS = 4,
 	SMOKE_SHAPES = 16,
+	// The puffs of a shell's burst: a flash, seven of smoke and ten of dust.
+	SMOKE_BURST_PUFFS = 18,
 };
 
 typedef struct {
@@ -44,13 +46,16 @@ typedef struct {
 	float size;
 	float size_made;
 	float grow;
+	// How fast its growing slows, a share a second.
+	float grow_slows;
 	// How long it has been, and how long it lasts, seconds.
 	float age;
 	float life;
 	// How far it is turned in its picture, radians, and how fast it turns.
 	float turn;
 	float spin;
-	// How much it hides at the size it was made, 0 to 1, and how long it takes to come to that, seconds.
+	// How deep its smoke is to look through at the size it was made (1 lets through a third of the light, 3 a
+	// twentieth), and how long it takes to come to that, seconds.
 	float thick;
 	float rise;
 	// Its own colour, as the screen holds colours: what it gives back of the light on it is this squared.
@@ -102,6 +107,10 @@ typedef struct {
 	SmokeGround ground;
 	void *ground_context;
 } Smoke;
+
+// How large a puff may be to the eye, its size over its distance, before it and those about it are drawn as fewer,
+// thicker ones: what a cloud the eye is in costs the GPU. To be tuned on the console.
+#define SMOKE_MERGE_ANGLE 0.11f
 
 // A puff as a frame draws it.
 typedef struct {

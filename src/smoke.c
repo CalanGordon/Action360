@@ -7,9 +7,8 @@
 
 #define PI 3.14159265f
 
-// How fast a puff takes up the air's own movement, a share a second; how fast its growing slows, and its heat's lift.
+// How fast a puff takes up the air's own movement, a share a second, and how fast its heat's lift dies away.
 static const float PULL = 1.6f;
-static const float GROW_SLOWS = 0.35f;
 static const float LIFT_FADES = 0.18f;
 // How near the eye a puff starts to go, and over how far, metres: a picture can't be flown through.
 static const float EYE_NEAR = 0.3f;
@@ -83,6 +82,7 @@ static SmokePuff *puff_new(Smoke *smoke)
 	chosen->wander_x = wander.x;
 	chosen->wander_z = wander.z;
 	chosen->rise = 0.12f;
+	chosen->grow_slows = 0.35f;
 	chosen->clear = 0.3f;
 	chosen->glow_fade = 6.0f;
 	chosen->life = 1.0f;
@@ -100,47 +100,49 @@ void smoke_burst(Smoke *smoke, Vec3 at, Vec3 away, const float dust[3])
 {
 	static const float FLASH[3] = { 0.55f, 0.5f, 0.45f };
 	static const float SOOT[3] = { 1.0f, 0.97f, 0.93f };
-	// The flash: bright, large at once, and gone in a sixth of a second.
+	// The flash: bright, large at once, and gone in a seventh of a second.
 	SmokePuff *const flash = puff_new(smoke);
 	flash->at = vec3_add(at, vec3_scale(away, 0.5f));
-	flash->size = flash->size_made = 2.2f;
-	flash->grow = 14.0f;
-	flash->life = 0.16f;
-	flash->thick = 0.9f;
+	flash->size = flash->size_made = 3.0f;
+	flash->grow = 16.0f;
+	flash->life = 0.14f;
+	flash->thick = 3.0f;
 	flash->rise = 0.01f;
-	flash->glow = 7.0f;
-	flash->glow_fade = 5.0f;
+	flash->glow = 8.0f;
+	flash->glow_fade = 4.0f;
 	flash->clear = 0.0f;
 	paint(smoke, flash, FLASH, 1.0f, 1.0f);
-	// Dark smoke, which its heat lifts, lit by the flash for a moment.
-	for (uint32_t i = 0; i < 5; i++) {
+	// Dark smoke, thrown out fast and soon slowed, which its heat then lifts; lit by the flash for a moment.
+	for (uint32_t i = 0; i < 7; i++) {
 		SmokePuff *const puff = puff_new(smoke);
-		puff->at = vec3_add(vec3_add(at, vec3_scale(away, random_between(smoke, 0.2f, 1.0f))),
-			vec3(random_between(smoke, -0.5f, 0.5f), random_between(smoke, -0.2f, 0.5f), random_between(smoke, -0.5f, 0.5f)));
-		puff->velocity = vec3_add(vec3_scale(away, random_between(smoke, 1.0f, 3.0f)),
-			vec3_scale(random_round(smoke), random_between(smoke, 0.0f, 1.5f)));
-		puff->velocity.y += random_between(smoke, 0.5f, 2.0f);
-		puff->size = puff->size_made = random_between(smoke, 1.1f, 1.8f);
-		puff->grow = random_between(smoke, 2.6f, 3.8f);
-		puff->life = random_between(smoke, 4.0f, 7.0f);
-		puff->thick = random_between(smoke, 0.75f, 0.9f);
-		puff->lift = random_between(smoke, 1.6f, 2.8f);
+		puff->at = vec3_add(vec3_add(at, vec3_scale(away, random_between(smoke, 0.2f, 1.2f))),
+			vec3(random_between(smoke, -0.6f, 0.6f), random_between(smoke, -0.2f, 0.6f), random_between(smoke, -0.6f, 0.6f)));
+		puff->velocity = vec3_add(vec3_scale(away, random_between(smoke, 1.5f, 4.0f)),
+			vec3_scale(random_round(smoke), random_between(smoke, 0.0f, 2.0f)));
+		puff->velocity.y += random_between(smoke, 0.8f, 2.5f);
+		puff->size = puff->size_made = random_between(smoke, 1.4f, 2.2f);
+		puff->grow = random_between(smoke, 5.0f, 7.0f);
+		puff->grow_slows = 1.4f;
+		puff->life = random_between(smoke, 4.5f, 7.5f);
+		puff->thick = random_between(smoke, 4.0f, 6.0f);
+		puff->lift = random_between(smoke, 1.8f, 3.0f);
 		puff->glow = random_between(smoke, 0.6f, 1.4f);
 		puff->glow_fade = 4.0f;
 		paint(smoke, puff, SOOT, 0.3f, 0.42f);
 	}
 	// Dust of what was hit, thrown off round the burst.
-	for (uint32_t i = 0; i < 9; i++) {
+	for (uint32_t i = 0; i < 10; i++) {
 		SmokePuff *const puff = puff_new(smoke);
 		puff->at = vec3_add(at,
-			vec3(random_between(smoke, -0.4f, 0.4f), random_between(smoke, -0.2f, 0.4f), random_between(smoke, -0.4f, 0.4f)));
-		puff->velocity = vec3_add(vec3_scale(random_round(smoke), random_between(smoke, 2.5f, 7.0f)),
+			vec3(random_between(smoke, -0.5f, 0.5f), random_between(smoke, -0.2f, 0.5f), random_between(smoke, -0.5f, 0.5f)));
+		puff->velocity = vec3_add(vec3_scale(random_round(smoke), random_between(smoke, 3.0f, 8.0f)),
 			vec3_scale(away, random_between(smoke, 0.5f, 3.0f)));
 		puff->velocity.y += random_between(smoke, 0.5f, 3.0f);
-		puff->size = puff->size_made = random_between(smoke, 0.8f, 1.4f);
-		puff->grow = random_between(smoke, 2.2f, 3.6f);
-		puff->life = random_between(smoke, 3.0f, 6.0f);
-		puff->thick = random_between(smoke, 0.45f, 0.65f);
+		puff->size = puff->size_made = random_between(smoke, 1.2f, 2.0f);
+		puff->grow = random_between(smoke, 4.0f, 6.0f);
+		puff->grow_slows = 1.2f;
+		puff->life = random_between(smoke, 3.5f, 6.5f);
+		puff->thick = random_between(smoke, 2.0f, 3.5f);
 		paint(smoke, puff, dust, 0.85f, 1.05f);
 	}
 }
@@ -154,10 +156,11 @@ void smoke_dust(Smoke *smoke, Vec3 at, Vec3 half, Vec3 drift, const float dust[3
 		puff->velocity = vec3_add(vec3_scale(drift, random_between(smoke, 0.4f, 1.0f)),
 			vec3_scale(random_round(smoke), random_between(smoke, 0.2f, 1.2f)));
 		puff->velocity.y += random_between(smoke, -0.3f, 0.6f);
-		puff->size = puff->size_made = random_between(smoke, 1.0f, 1.9f);
-		puff->grow = random_between(smoke, 1.0f, 1.8f);
-		puff->life = random_between(smoke, 5.0f, 9.0f);
-		puff->thick = random_between(smoke, 0.35f, 0.55f);
+		puff->size = puff->size_made = random_between(smoke, 1.4f, 2.4f);
+		puff->grow = random_between(smoke, 1.4f, 2.2f);
+		puff->grow_slows = 0.4f;
+		puff->life = random_between(smoke, 6.0f, 10.0f);
+		puff->thick = random_between(smoke, 1.4f, 2.4f);
 		puff->rise = 0.35f;
 		paint(smoke, puff, dust, 0.85f, 1.05f);
 	}
@@ -187,7 +190,7 @@ void smoke_shell(Smoke *smoke, Vec3 at, float wait)
 	source->kind = SMOKE_SHELL;
 	source->at = at;
 	source->wait = wait > 0.0f ? wait : 0.0001f;
-	source->left = 22.0f;
+	source->left = 20.0f;
 }
 
 void smoke_screen(Smoke *smoke, Vec3 from, float facing)
@@ -240,16 +243,18 @@ static SmokePuff *shell_puff(Smoke *smoke, const SmokeSource *source, bool quick
 {
 	static const float PALE[3] = { 0.86f, 0.86f, 0.84f };
 	SmokePuff *const puff = puff_new(smoke);
-	puff->at = vec3_add(source->at, vec3_scale(random_round(smoke), random_between(smoke, 0.0f, 0.8f)));
-	puff->at.y += 0.4f;
-	puff->velocity = vec3_scale(random_round(smoke), quick ? random_between(smoke, 1.5f, 4.5f) : random_between(smoke, 0.4f, 1.8f));
-	puff->velocity.y = random_between(smoke, 0.2f, quick ? 2.2f : 0.9f);
-	puff->size = puff->size_made = random_between(smoke, 1.4f, 2.0f);
-	puff->grow = random_between(smoke, 1.6f, 2.4f);
-	puff->life = random_between(smoke, 13.0f, 17.0f);
-	puff->thick = random_between(smoke, 0.8f, 0.92f);
-	puff->rise = quick ? 0.15f : 0.5f;
-	puff->lift = random_between(smoke, 0.2f, 0.6f);
+	puff->at = vec3_add(source->at, vec3_scale(random_round(smoke), random_between(smoke, 0.0f, 1.0f)));
+	puff->at.y += quick ? random_between(smoke, 0.6f, 2.0f) : 0.6f;
+	// The shell's own burst throws its first smoke out and up, a cloud at once; what follows wells up from where it lies.
+	puff->velocity = vec3_scale(random_round(smoke), quick ? random_between(smoke, 2.0f, 6.0f) : random_between(smoke, 0.4f, 1.8f));
+	puff->velocity.y = quick ? random_between(smoke, 2.0f, 7.0f) : random_between(smoke, 0.3f, 1.2f);
+	puff->size = puff->size_made = quick ? random_between(smoke, 2.4f, 3.2f) : random_between(smoke, 2.2f, 3.0f);
+	puff->grow = quick ? random_between(smoke, 4.0f, 5.5f) : random_between(smoke, 1.6f, 2.2f);
+	puff->grow_slows = quick ? 1.0f : 0.3f;
+	puff->life = random_between(smoke, 16.0f, 22.0f);
+	puff->thick = random_between(smoke, 7.0f, 10.0f);
+	puff->rise = quick ? 0.12f : 0.5f;
+	puff->lift = random_between(smoke, 0.5f, 1.4f);
 	paint(smoke, puff, PALE, 0.93f, 1.0f);
 	return puff;
 }
@@ -258,31 +263,32 @@ static SmokePuff *shell_puff(Smoke *smoke, const SmokeSource *source, bool quick
 static SmokePuff *fire_puff(Smoke *smoke, const SmokeSource *source, bool flame)
 {
 	static const float SOOT[3] = { 1.0f, 0.96f, 0.9f };
-	static const float FLAME[3] = { 0.36f, 0.33f, 0.3f };
 	SmokePuff *const puff = puff_new(smoke);
 	puff->at = vec3_add(source->at, vec3_scale(random_round(smoke), random_between(smoke, 0.0f, source->wide * 0.5f)));
 	if (flame) {
-		puff->at.y += random_between(smoke, 0.3f, 0.9f);
-		puff->velocity = vec3(0.0f, random_between(smoke, 1.0f, 2.0f), 0.0f);
-		puff->size = puff->size_made = random_between(smoke, 0.9f, 1.5f);
-		puff->grow = 0.8f;
+		// A flame is a puff with light of its own, which is soot once that has gone.
+		puff->at.y += random_between(smoke, 0.3f, 1.0f);
+		puff->velocity = vec3(0.0f, random_between(smoke, 1.0f, 2.5f), 0.0f);
+		puff->size = puff->size_made = random_between(smoke, 1.2f, 2.0f);
+		puff->grow = 1.0f;
 		puff->life = random_between(smoke, 0.5f, 0.9f);
-		puff->thick = 0.7f;
+		puff->thick = 3.0f;
 		puff->rise = 0.08f;
-		puff->lift = 2.5f;
-		puff->glow = random_between(smoke, 3.0f, 5.0f);
-		puff->glow_fade = 2.5f;
+		puff->lift = 3.0f;
+		puff->glow = random_between(smoke, 3.5f, 5.5f);
+		puff->glow_fade = 2.2f;
 		puff->clear = 0.4f;
-		paint(smoke, puff, FLAME, 0.9f, 1.0f);
+		paint(smoke, puff, SOOT, 0.32f, 0.4f);
 		return puff;
 	}
-	puff->at.y += random_between(smoke, 0.5f, 1.5f);
+	puff->at.y += random_between(smoke, 0.8f, 2.0f);
 	puff->velocity = vec3_scale(random_round(smoke), random_between(smoke, 0.0f, 0.6f));
 	puff->velocity.y = random_between(smoke, 1.0f, 2.0f);
-	puff->size = puff->size_made = random_between(smoke, 1.6f, 2.4f);
-	puff->grow = random_between(smoke, 1.2f, 1.9f);
-	puff->life = random_between(smoke, 12.0f, 18.0f);
-	puff->thick = random_between(smoke, 0.6f, 0.8f);
+	puff->size = puff->size_made = random_between(smoke, 2.0f, 3.0f);
+	puff->grow = random_between(smoke, 1.3f, 2.0f);
+	puff->grow_slows = 0.22f;
+	puff->life = random_between(smoke, 14.0f, 20.0f);
+	puff->thick = random_between(smoke, 6.0f, 9.0f);
 	puff->rise = 0.6f;
 	puff->lift = random_between(smoke, 3.0f, 4.5f);
 	puff->glow = random_between(smoke, 0.5f, 1.2f);
@@ -304,7 +310,7 @@ void smoke_step(Smoke *smoke, float seconds)
 				continue;
 			// It lands, and bursts.
 			if (source->kind == SMOKE_SHELL)
-				for (uint32_t n = 0; n < 6; n++)
+				for (uint32_t n = 0; n < 14; n++)
 					shell_puff(smoke, source, true)->rank = source->made++;
 		}
 		source->left -= seconds;
@@ -312,16 +318,16 @@ void smoke_step(Smoke *smoke, float seconds)
 			source->live = false;
 			continue;
 		}
-		source->owed += (source->kind == SMOKE_SHELL ? 5.0f : 4.4f) * seconds;
+		source->owed += (source->kind == SMOKE_SHELL ? 5.0f : 12.0f) * seconds;
 		while (source->owed >= 1.0f) {
 			source->owed -= 1.0f;
 			// Each source counts its own puffs, so that under the two radii its own take turns to go and to grow; a
-			// fire's flames and its smoke each take their own turns.
+			// fire gives off two flames to each puff of smoke, and its smoke takes its own turns.
 			const uint32_t made = source->made++;
 			if (source->kind == SMOKE_SHELL)
 				shell_puff(smoke, source, false)->rank = made;
 			else
-				fire_puff(smoke, source, made & 1)->rank = made >> 1;
+				fire_puff(smoke, source, made % 3 != 0)->rank = made / 3;
 		}
 	}
 	const float pull = PULL * seconds < 1.0f ? PULL * seconds : 1.0f;
@@ -346,7 +352,7 @@ void smoke_step(Smoke *smoke, float seconds)
 		puff->lift *= 1.0f - LIFT_FADES * seconds;
 		puff->at = vec3_add(puff->at, vec3_scale(puff->velocity, seconds));
 		puff->size += puff->grow * seconds;
-		puff->grow *= 1.0f - GROW_SLOWS * seconds;
+		puff->grow *= 1.0f - puff->grow_slows * seconds;
 		puff->turn += puff->spin * seconds;
 		const float fade = 1.0f - puff->glow_fade * seconds;
 		puff->glow *= fade > 0.0f ? fade : 0.0f;
@@ -374,10 +380,11 @@ static float puff_alpha(const SmokePuff *puff)
 	const float in = puff->age < puff->rise ? puff->age / puff->rise : 1.0f;
 	const float left = (puff->life - puff->age) / (0.45f * puff->life);
 	const float out = left < 1.0f ? left * left : 1.0f;
-	// The same smoke through more air: thinner by the size to the power of one and a quarter.
+	// The same smoke over more ground: how deep it is to look through falls by the square of how far across it is.
 	const float ratio = puff->size_made / puff->size;
-	const float thin = ratio * sqrtf(sqrtf(ratio));
-	const float alpha = puff->thick * in * out * thin;
+	const float deep = puff->thick * ratio * ratio;
+	// What gets through that depth is e to the power of less it, near enough.
+	const float alpha = (1.0f - 1.0f / (1.0f + deep + 0.5f * deep * deep)) * in * out;
 	return alpha > 0.96f ? 0.96f : alpha;
 }
 

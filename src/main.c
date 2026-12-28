@@ -967,9 +967,9 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 				   "frame drew was %u",
 		(unsigned)bursts, (unsigned)screens, (unsigned)fires, (unsigned)dusted, (unsigned)smoke.made,
 		(unsigned)smoke_count(&smoke), (unsigned)most_puffs);
-	// A burst is a flash, five puffs of smoke and nine of dust; a piece that raises dust, one puff at the least.
+	// A burst is SMOKE_BURST_PUFFS puffs; a piece that raises dust, one at the least.
 	check("app: every burst threw up its smoke, and every piece that should have raised its dust",
-		smoke.made >= bursts * 15 + dusted);
+		smoke.made >= bursts * SMOKE_BURST_PUFFS + dusted);
 	if (bursts + screens + dusted > 0)
 		check("app: where there was smoke in the air, frames drew it", most_puffs > 0);
 	smoke_draw_close(&smoke_drawing);

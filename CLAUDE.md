@@ -243,7 +243,7 @@ What is here so far: phase two, a map to test on.
   the CPU writes each frame, into one of three blocks in turn (a block comes round only after the GPU is done
   with it). The vertex shader works out how much of the sun's and the sky's light comes from each of the
   cloud's six sides, and the pixel shader weighs the cloud's two pictures by it. It is the only thing drawn
-  with blending, after everything else, tested against depth and writing none. `MERGE_ANGLE` there is the
+  with blending, after everything else, tested against depth and writing none. `SMOKE_MERGE_ANGLE` in `src/smoke.h` is the
   smoke's cost on the GPU, to be tuned on the console: the `run:` lines say how many puffs a frame drew and how
   many screens they covered.
 - `src/main.c`: the controls, the text, the gun (the right trigger; a shell falls as it flies and bursts on the
