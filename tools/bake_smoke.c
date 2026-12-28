@@ -30,6 +30,10 @@ enum {
 // is less, as light scattered aside in smoke mostly finds its way on.
 static const float THICK = 4.2f;
 static const float SHADE = 3.0f;
+// How much larger a cloud is made than its balls of smoke say, to fill its picture: what a puff's square has of
+// nothing in it costs the GPU as much as what it has of smoke, and puffs with room between them look like a string
+// of balls and not like a cloud.
+static const float FILL = 1.3f;
 // The least of each light anywhere in a cloud: what has been scattered about it many times.
 static const float FLOOR = 0.06f;
 
@@ -87,9 +91,10 @@ typedef struct {
 static float thickness(const Blob *blobs, float x, float y, float z, uint32_t seed)
 {
 	// The air's own turning bends a cloud's billows: a place is pushed about before it is asked what is there.
-	const float wx = x + 0.16f * noise3(x * 1.3f + 7.1f, y * 1.3f, z * 1.3f, seed + 901u);
-	const float wy = y + 0.16f * noise3(x * 1.3f, y * 1.3f + 3.7f, z * 1.3f, seed + 902u);
-	const float wz = z + 0.16f * noise3(x * 1.3f, y * 1.3f, z * 1.3f + 5.3f, seed + 903u);
+	const float sx = x / FILL, sy = y / FILL, sz = z / FILL;
+	const float wx = sx + 0.16f * noise3(sx * 1.3f + 7.1f, sy * 1.3f, sz * 1.3f, seed + 901u);
+	const float wy = sy + 0.16f * noise3(sx * 1.3f, sy * 1.3f + 3.7f, sz * 1.3f, seed + 902u);
+	const float wz = sz + 0.16f * noise3(sx * 1.3f, sy * 1.3f, sz * 1.3f + 5.3f, seed + 903u);
 	float shape = -1.0f;
 	for (uint32_t b = 0; b < BLOBS; b++) {
 		const float dx = wx - blobs[b].x, dy = wy - blobs[b].y, dz = wz - blobs[b].z;
@@ -98,10 +103,10 @@ static float thickness(const Blob *blobs, float x, float y, float z, uint32_t se
 	}
 	if (shape < -0.4f)
 		return 0.0f;
-	const float thick = (shape * 1.3f + billows(wx * 2.6f, wy * 2.6f, wz * 2.6f, seed) * 0.85f - 0.1f) * 2.6f;
+	const float thick = (shape * 1.3f + billows(wx * 2.6f, wy * 2.6f, wz * 2.6f, seed) * 0.85f - 0.08f) * 2.0f;
 	// Nothing at the box's sides, whatever the noise says: a picture's edge must be clear.
-	const float side = fmaxf(fabsf(x), fabsf(y));
-	const float edge = side > 0.97f ? 0.0f : side > 0.82f ? (0.97f - side) / 0.15f : 1.0f;
+	const float side = fmaxf(fmaxf(fabsf(x), fabsf(y)), fabsf(z));
+	const float edge = side > 0.97f ? 0.0f : side > 0.78f ? (0.97f - side) / 0.19f : 1.0f;
 	return (thick < 0.0f ? 0.0f : thick > 1.0f ? 1.0f : thick) * edge;
 }
 

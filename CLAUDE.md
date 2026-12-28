@@ -210,7 +210,8 @@ What is here so far: phase two, a map to test on.
   `preview_hit_*.jpg` a house and a larger building after `bake_trial.c` hit them as the gun does, wreckage
   and insides drawn: look at these after any change to what breaks. `preview_smoke_*.jpg` are smoke run by the
   console's own rules and drawn as its shaders draw it: the tank's smoke shells from behind the tank and from
-  high to one side, a burst, and a fire. Look at these after any change to smoke.
+  high to one side, a burst as it goes off and a second on, and a fire; `preview_smoke_shapes.jpg` is the sixteen
+  clouds themselves. Look at these after any change to smoke.
 - `src/world.c`, `src/world.h`: the land, 1,024 cells of 4 m each way, which pieces of it a frame draws at which
   level of detail, and the border: whether a place is inside it, and the clock that runs outside it. Plain C with
   no xsdk call, so `tests/host_test.c` runs it on GitHub's machine. The land is the ground: nothing lies over it.
