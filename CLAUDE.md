@@ -165,15 +165,25 @@ What is here so far: phase two, a map to test on.
   failed survey's work is cached too. OpenStreetMap has only some of the buildings; the baker finds the rest in
   the scan.
 - **The baker**, `tools/bake*.c`, runs **on GitHub's machine during the build**: `bake_survey.c` reads the survey,
-  `bake_city.c` makes the map from it (the land from the scan's ground; the ground's pictures from the photographs,
-  with what stood on the ground and its shadows cleaned out near the middle; a building for every outline and for
-  everything the scan shows standing, built in full inside the border and plainly outside it for 1,250 m; trees
-  where the scan and the near infrared find them; the sky, with the real mountains painted on its skyline; the
-  border; the start), `bake_house.c` builds a house a
-  bay at a time, `bake_tank.c` the tank, `bake_gltf.c` reads the models, `bake_mesh.c` makes each mesh's near and
-  far forms (meshoptimizer, fetched by the build), `bake_light.c` works out what each vertex sees of the sky and
-  draws the sun's picture for shadows, `bake_preview.c` draws the map to pictures. Anything slow to work out
-  belongs there, not on the console, whose CPU is some thirty times slower. The sun is baked in, so it stands still.
+  `bake_city.c` makes the map from it, `bake_house.c` builds a house a bay at a time, `bake_tank.c` the tank,
+  `bake_gltf.c` reads the models, `bake_mesh.c` makes each mesh's near and far forms (meshoptimizer, fetched by the
+  build), `bake_light.c` works out what each vertex sees of the sky and draws the sun's picture for shadows,
+  `bake_preview.c` draws the map to pictures. Anything slow to work out belongs there, not on the console, whose
+  CPU is some thirty times slower. The sun is baked in, so it stands still. What `bake_city.c` makes:
+  - **The land** from the scan's bare ground, and **the ground's pictures** from the photographs: near the middle,
+    what stood on the ground is filled in from the ground round it, and on OpenStreetMap's streets and car parks
+    the photograph's cars are painted over (the scan's cars are another day's, so it can't point them out).
+  - **A building** for every outline and for everything the scan shows standing with an even top (a rough top is
+    a clump of trees). Inside the border it is made a cell at a time across its own axes, and then made regular,
+    because a scan's raw shape looks like steps: stray pieces of roof join the roof beside them, edges go onto
+    the building's dominant wall lines, a roof that is all but level is level, and a run of steps askew to the
+    axes is laid out straight. Outer walls get windows and doors (`wall_rooms`), a hall's get piers and glass
+    doors (`wall_hall`), a place cars are parked in gets its decks (`wall_decks`, named by `PARKING`, the one
+    thing taken from looking at the place). Its roof is the photograph from the air. Past the border, for
+    1,250 m, buildings are plain shapes gathered into a mesh a tile.
+  - **Trees** where the scan and the near infrared find them; **the sky**, a photograph with the real mountains
+    painted on its skyline and the air's haze (`haze_per_metre`); **the border**; and **the start**, the open
+    ground with the most room round it, facing the tallest roof.
 - **`scene.bin`** is what the baker writes (`src/pack.h` is its layout): textures (DXT, and plain 32-bit for the
   ground's grain), meshes, things, the sun's picture, the ground's and the sky's pictures, the border and the
   start. It is too large to build into the `.xex` (a `.xex` much over 30 MB isn't known to load), so the build
@@ -181,8 +191,9 @@ What is here so far: phase two, a map to test on.
   from `game:/scene.bin`. Change `src/pack.h` and change `PACK_MAGIC` with it.
 - **Previews before the console.** The build puts `preview_*.jpg`, the baker's own pictures of the survey and the
   map, on the release even when the app's build then fails; `mac/previews.sh` fetches them into `previews/`. Look
-  at them after any change to the map: they show where things stand and how the light falls, not the console's
-  picture.
+  at them after any change to the map. They draw the land, the sky and the haze as the console's shaders do, but
+  things without their normals pictures or shine, so they show where things stand and how the light falls, not
+  the console's picture. `preview_ground.jpg` is the cleaned photograph of the ground itself.
 - `src/world.c`, `src/world.h`: the land, 1,024 cells of 4 m each way, which pieces of it a frame draws at which
   level of detail, and the border: whether a place is inside it, and the clock that runs outside it. Plain C with
   no xsdk call, so `tests/host_test.c` runs it on GitHub's machine. The land is the ground: nothing lies over it.
@@ -210,5 +221,5 @@ own keywords (`flat`, `sample`, `smooth`, `patch`) can't be names.
 
 The user dislikes art that looks made by code ("90s 3D") and wants the map to look natural, "not robotic and
 computerised". Photographs and scans carry the map; what is still made by arithmetic and looks it is the tank and
-the buildings' walls, which are plain. Say so when showing them, and prefer a scanned or photographed source
-wherever one exists.
+the buildings' walls: their shape is the scan's, but their windows, doors and colours are laid out by rule, not
+taken from the place. Say so when showing them, and prefer a scanned or photographed source wherever one exists.

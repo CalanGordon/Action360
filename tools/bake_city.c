@@ -4,8 +4,9 @@
 // the scan gives its roof; trees where the scan and the near infrared find them; the sky; and the border.
 //
 // Inside the border a building is made a cell at a time, its roof at the scan's height in each, with a wall wherever
-// the roof steps or the outline ends. Outside it, buildings are plain shapes gathered into a mesh a tile, there to
-// make the map seem to go on.
+// the roof steps or the outline ends, and then made regular: level roofs, edges on the building's own wall lines,
+// windows and doors. Outside it, buildings are plain shapes gathered into a mesh a tile, there to make the map seem
+// to go on.
 //
 // No name of a real business is written anywhere: what the map takes from the place is its streets and its shapes.
 
