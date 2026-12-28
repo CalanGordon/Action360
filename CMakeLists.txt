@@ -7,10 +7,10 @@
 cmake_minimum_required(VERSION 3.25)
 project(app C)
 
-# The workflow's "Bake the world" step fills this with tools/bake.c: the land's heights and the map's pictures. The
-# set, scene.bin, is made there too, and goes beside the .xex on the console (src/scene.h).
+# The workflow's "Bake the world" step fills this with tools/bake.c: the land's heights. The map, scene.bin, with
+# its pictures, is made there too, and goes beside the .xex on the console (src/scene.h).
 set(ACTION_BAKED "${CMAKE_CURRENT_SOURCE_DIR}/baked" CACHE PATH "The folder tools/bake.c wrote the world into")
-set(ACTION_BAKED_FILES heights.bin normals.bin colours.bin)
+set(ACTION_BAKED_FILES heights.bin)
 set(ACTION_BAKED_PATHS "")
 foreach(file ${ACTION_BAKED_FILES})
 	if(NOT EXISTS "${ACTION_BAKED}/${file}")

@@ -162,6 +162,29 @@ static void check_radii(const World *world)
 	free(patches);
 }
 
+// The border and its clock. The shape is one with a bite out of it, as the game's own has.
+static void check_border(void)
+{
+	static const float corners[][2] = { { 0, 0 }, { 100, 0 }, { 100, 100 }, { 60, 100 }, { 60, 40 }, { 0, 40 } };
+	const uint32_t count = sizeof corners / sizeof corners[0];
+	check("border: a place inside it is inside, and one in the bite out of it, or past it, is not",
+		world_inside(corners, count, 20.0f, 20.0f) && world_inside(corners, count, 80.0f, 90.0f) &&
+			!world_inside(corners, count, 20.0f, 70.0f) && !world_inside(corners, count, -1.0f, 20.0f) &&
+			!world_inside(corners, count, 120.0f, 50.0f) && !world_inside(corners, count, 50.0f, 101.0f));
+	check("border: fewer than three corners hold nothing", !world_inside(corners, 2, 50.0f, 0.0f));
+	// Thirty frames a second past the border.
+	float out = 0.0f;
+	uint32_t frames = 0;
+	while (frames < 1000 && !world_out_of_bounds(&out, false, 1.0f / 30.0f, 10.0f))
+		frames++;
+	check("border: ten seconds past it puts a player back, and no sooner", frames >= 298 && frames <= 301 && out == 0.0f);
+	for (uint32_t i = 0; i < 200; i++)
+		(void)world_out_of_bounds(&out, false, 1.0f / 30.0f, 10.0f);
+	const float before = out;
+	const bool back = world_out_of_bounds(&out, true, 1.0f / 30.0f, 10.0f);
+	check("border: coming back inside stops the clock and winds it back", before > 6.0f && !back && out == 0.0f);
+}
+
 int main(void)
 {
 	float *const land = world_make_land();
@@ -178,6 +201,7 @@ int main(void)
 	}
 	check_land(land, &world);
 	check_radii(&world);
+	check_border();
 	world_free(&world);
 	free(packed);
 	free(land);

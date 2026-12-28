@@ -35,8 +35,12 @@ _Static_assert(sizeof(PackHeader) % 4 == 0 && sizeof(PackObject) == 88 && sizeof
 // The look, all of it to be tuned on the console: light as red, green and blue, before the screen's curve.
 static const float SUNLIGHT[3] = { 3.0f, 2.75f, 2.4f };
 static const float SKYLIGHT[3] = { 0.50f, 0.63f, 0.86f };
-static const float HAZE[3] = { 1.05f, 1.18f, 1.38f };
 static const float MIRROR[3] = { 0.62f, 0.80f, 1.10f };
+// The ground from the air: what its photographs are taken down by, their own daylight out, before the game's light
+// falls on them; how strong the grain laid over them is, 1 for as its own photograph has it; and how deep its lean.
+static const float PHOTO_GAIN = 0.62f;
+static const float GRAIN = 1.0f;
+static const float GRAIN_RELIEF = 0.55f;
 // How much of the sun's light its glow in the haze toward it is.
 static const float GLOW = 0.16f;
 static const float HAZE_PER_METRE = 1.0f / 1500.0f;
@@ -51,9 +55,7 @@ static const float WIND_RATE = 0.35f;
 static const float REACH_GOING = 0.15f;
 static const float REACH_NEAR = 0.8f;
 static const float NEVER = 1e9f;
-const uint32_t scene_plain_ground_argb = 0xFF0000FF;
 const uint32_t scene_plain_thing_argb = 0xFFFFFF00;
-static const float PLAIN_GROUND[3] = { 0.0f, 0.0f, 1.0f };
 static const float PLAIN_THING[3] = { 1.0f, 1.0f, 0.0f };
 
 // object.vert's inputs, by location: a vertex as src/pack.h lays it out.
@@ -122,14 +124,17 @@ static bool make_textures(Scene *scene, const uint8_t *pack, uint32_t bytes)
 	uint32_t total = 0;
 	for (uint32_t t = 0; t < header->texture_count; t++) {
 		const PackTexture *const record = &records[t];
-		const uint32_t block = record->format == PACK_DXT5 ? 16 : 8;
+		// A block of four texels by four for the DXT formats, a texel for the plain one.
+		const bool plain = record->format == PACK_ARGB8;
+		const uint32_t unit = plain ? 4 : record->format == PACK_DXT5 ? 16 : 8;
 		if (!within(record->data_at, record->data_bytes, 1, bytes)) {
 			xsdk_log_write("scene: texture %u lies outside the pack", (unsigned)t);
 			return false;
 		}
 		XsdkTexture *const texture = &scene->textures[t];
-		const NTSTATUS status = xsdk_texture_create(texture, record->format == PACK_DXT5 ? XSDK_FORMAT_DXT5 : XSDK_FORMAT_DXT1,
-			record->width, record->height, record->levels, true);
+		const NTSTATUS status = xsdk_texture_create(texture,
+			plain ? XSDK_FORMAT_A8R8G8B8 : record->format == PACK_DXT5 ? XSDK_FORMAT_DXT5 : XSDK_FORMAT_DXT1, record->width,
+			record->height, record->levels, true);
 		if (!NT_SUCCESS(status)) {
 			xsdk_log_write("scene: xsdk_texture_create failed for texture %u of %u, %ux%u with %u levels: 0x%08X", (unsigned)t,
 				(unsigned)header->texture_count, (unsigned)record->width, (unsigned)record->height, (unsigned)record->levels,
@@ -139,14 +144,14 @@ static bool make_textures(Scene *scene, const uint8_t *pack, uint32_t bytes)
 		scene->texture_count = t + 1;
 		uint32_t at = 0;
 		for (uint32_t level = 0; level < record->levels; level++) {
-			const uint32_t across = ((record->width >> level) + 3) / 4;
-			const uint32_t down = ((record->height >> level) + 3) / 4;
-			if (at + across * down * block > record->data_bytes) {
+			const uint32_t across = plain ? record->width >> level : ((record->width >> level) + 3) / 4;
+			const uint32_t down = plain ? record->height >> level : ((record->height >> level) + 3) / 4;
+			if (at + across * down * unit > record->data_bytes) {
 				xsdk_log_write("scene: texture %u holds fewer levels than it says", (unsigned)t);
 				return false;
 			}
-			xsdk_texture_upload(texture, level, pack + record->data_at + at, across * block);
-			at += across * down * block;
+			xsdk_texture_upload(texture, level, pack + record->data_at + at, across * unit);
+			at += across * down * unit;
 		}
 		xsdk_gpu_invalidate(texture->address, texture->size_bytes);
 		total += texture->size_bytes;
@@ -292,14 +297,15 @@ bool scene_load(Scene *scene, const char *path)
 			path, (unsigned)header->magic, (unsigned)header->bytes, (unsigned)bytes, (unsigned)PACK_MAGIC);
 		return false;
 	}
-	const uint32_t surface_bytes = header->surface_columns * header->surface_rows;
 	if (!within(header->textures_at, header->texture_count, sizeof(PackTexture), bytes) ||
 		!within(header->materials_at, header->material_count, sizeof(PackMaterial), bytes) ||
 		!within(header->parts_at, header->part_count, sizeof(PackPart), bytes) ||
 		!within(header->meshes_at, header->mesh_count, sizeof(PackMesh), bytes) ||
 		!within(header->objects_at, header->object_count, sizeof(PackObject), bytes) ||
-		!within(header->surface_at, surface_bytes, 1, bytes) || header->ground_material >= header->material_count ||
-		header->ground_stony_material >= header->material_count) {
+		header->ground_far >= header->texture_count || header->ground_near >= header->texture_count ||
+		header->ground_kinds >= header->texture_count || header->ground_grain >= header->texture_count ||
+		header->ground_lean >= header->texture_count || header->sky >= header->texture_count ||
+		header->border_count < 3 || header->border_count > PACK_BORDER_MAX) {
 		xsdk_log_write("scene: %s's tables lie outside it", path);
 		return false;
 	}
@@ -315,12 +321,16 @@ bool scene_load(Scene *scene, const char *path)
 			return false;
 		}
 	}
-	scene->surface = malloc(surface_bytes ? surface_bytes : 1);
-	if (!scene->surface || !make_items(scene)) {
+	if (!make_items(scene)) {
 		xsdk_log_write("scene: the pack's meshes don't fit it, or memory ran out");
 		return false;
 	}
-	memcpy(scene->surface, pack + header->surface_at, surface_bytes);
+	// The haze is the sky's own colour at the horizon, so the far ground ends in it. The pack has it as the screen's
+	// numbers; as light it is what the screen's curve (object.frag) would bring to those.
+	for (uint32_t k = 0; k < 3; k++) {
+		const float shown = header->sky_horizon[k] < 0.05f ? 0.05f : header->sky_horizon[k] > 0.97f ? 0.97f : header->sky_horizon[k];
+		scene->haze[k] = shown * shown / (0.9775f - 0.85f * shown * shown);
+	}
 	if (!make_shaders(scene) || !make_textures(scene, pack, bytes) || !make_geometry(scene, pack, bytes))
 		return false;
 	XsdkSampler sampler = {
@@ -389,7 +399,6 @@ void scene_free(Scene *scene)
 	free(scene->forms);
 	free(scene->fades);
 	free(scene->items);
-	free(scene->surface);
 	free(scene->tables);
 	memset(scene, 0, sizeof *scene);
 }
@@ -441,7 +450,7 @@ void scene_begin(Scene *scene, const GroundView *view, float seconds, bool plain
 		header->sun[0], header->sun[1], header->sun[2], HAZE_PER_METRE,
 		SUNLIGHT[0], SUNLIGHT[1], SUNLIGHT[2], header->shadow_bias,
 		SKYLIGHT[0], SKYLIGHT[1], SKYLIGHT[2], header->shadow_lift,
-		HAZE[0], HAZE[1], HAZE[2], 1.0f / (float)header->shadow_width,
+		scene->haze[0], scene->haze[1], scene->haze[2], 1.0f / (float)header->shadow_width,
 		SUNLIGHT[0] * GLOW, SUNLIGHT[1] * GLOW, SUNLIGHT[2] * GLOW, 1.0f / (float)header->shadow_height,
 		MIRROR[0], MIRROR[1], MIRROR[2], plain ? 1.0f : 0.0f,
 	};
@@ -579,6 +588,9 @@ static uint8_t choose(const Scene *scene, const WorldFrustum *frustum, const flo
 	const float blend = scene->blend < near_radius ? scene->blend : near_radius;
 	*from = NEVER;
 	*scale = 0.0f;
+	// What stands past the border has the one form, and is all there or not.
+	if (flags & PACK_BACKDROP)
+		return FORM_FAR;
 	if (flags & PACK_DETAIL) {
 		if (nearest >= scene->near_radius)
 			return 0;
@@ -606,7 +618,7 @@ static uint8_t choose(const Scene *scene, const WorldFrustum *frustum, const flo
 	return FORM_NEAR | FORM_FAR | FORM_CROSS;
 }
 
-SceneCount scene_draw(Scene *scene, const WorldFrustum *frustum, bool only_ground)
+SceneCount scene_draw(Scene *scene, const WorldFrustum *frustum)
 {
 	const PackHeader *const header = scene->header;
 	SceneCount count = { 0 };
@@ -614,7 +626,7 @@ SceneCount scene_draw(Scene *scene, const WorldFrustum *frustum, bool only_groun
 	for (uint32_t o = 0; o < header->object_count; o++) {
 		const PackObject *const object = &scene->objects[o];
 		scene->forms[o] = 0;
-		if ((object->flags & PACK_LOOSE) || (only_ground && !(object->flags & PACK_GROUND)))
+		if (object->flags & PACK_LOOSE)
 			continue;
 		scene->forms[o] = choose(scene, frustum, object->centre, object->radius, object->flags, object->reach,
 			&scene->fades[o * 2], &scene->fades[o * 2 + 1]);
@@ -634,8 +646,7 @@ SceneCount scene_draw(Scene *scene, const WorldFrustum *frustum, bool only_groun
 			bind_material(scene, &scene->materials[bound]);
 		}
 		count.triangles += draw_part(scene, part, object->rows, object->tint, form, scene->fades[item->object * 2],
-			scene->fades[item->object * 2 + 1], 0.0f, false, object->flags & PACK_GROUND ? PLAIN_GROUND : PLAIN_THING,
-			&count.draws);
+			scene->fades[item->object * 2 + 1], 0.0f, false, PLAIN_THING, &count.draws);
 	}
 	return count;
 }
@@ -673,58 +684,30 @@ void scene_end(const Scene *scene)
 
 float scene_height(const Scene *scene, const World *world, float x, float z)
 {
-	const PackHeader *const header = scene->header;
-	const float land = world_height(world, x, z);
-	if (!header || header->surface_cell <= 0.0f || header->surface_columns < 2 || header->surface_rows < 2)
-		return land;
-	const float column = (x - header->surface_x) / header->surface_cell;
-	const float row = (z - header->surface_z) / header->surface_cell;
-	if (column < 0.0f || row < 0.0f || column >= (float)(header->surface_columns - 1) ||
-		row >= (float)(header->surface_rows - 1))
-		return land;
-	const uint32_t c = (uint32_t)column;
-	const uint32_t r = (uint32_t)row;
-	const uint8_t *const at = scene->surface + (size_t)r * header->surface_columns + c;
-	const uint8_t corners[4] = { at[0], at[1], at[header->surface_columns], at[header->surface_columns + 1] };
-	// The set's ground where all four corners have it; the highest of those that do at its edge.
-	float heights[4];
-	uint32_t have = 0;
-	float highest = land;
-	for (uint32_t k = 0; k < 4; k++) {
-		heights[k] = header->surface_low + (float)corners[k] * header->surface_step;
-		if (corners[k] != 255) {
-			have++;
-			highest = heights[k] > highest ? heights[k] : highest;
-		}
-	}
-	if (have < 4)
-		return highest;
-	const float tx = column - (float)c;
-	const float tz = row - (float)r;
-	const float low_row = heights[0] + (heights[1] - heights[0]) * tx;
-	const float high_row = heights[2] + (heights[3] - heights[2]) * tx;
-	const float set = low_row + (high_row - low_row) * tz;
-	return set > land ? set : land;
+	// The land's, until what stands on it can be stood on.
+	(void)scene;
+	return world_height(world, x, z);
 }
 
 void scene_ground_look(const Scene *scene, GroundLook *look)
 {
-	const PackMaterial *const sand = &scene->materials[scene->header->ground_material];
-	const PackMaterial *const stony = &scene->materials[scene->header->ground_stony_material];
+	const PackHeader *const header = scene->header;
 	*look = (GroundLook){
 		.light = scene->light,
-		.sand = &scene->textures[sand->colour],
-		.sand_lean = &scene->textures[sand->normals == PACK_NONE ? sand->colour : sand->normals],
-		.stony = &scene->textures[stony->colour],
+		.photo_far = &scene->textures[header->ground_far],
+		.photo_near = &scene->textures[header->ground_near],
+		.kinds = &scene->textures[header->ground_kinds],
+		.grain = &scene->textures[header->ground_grain],
+		.lean = &scene->textures[header->ground_lean],
+		.sky = &scene->textures[header->sky],
 		.sun = &scene->sun,
 		.sun_sampler = &scene->sun_sampler,
-		.sand_metres = sand->metres > 0.1f ? sand->metres : 1.0f,
-		.stony_metres = stony->metres > 0.1f ? stony->metres : 1.0f,
-		.sand_relief = sand->normals == PACK_NONE ? 0.0f : sand->relief,
+		.near_first = header->ground_near_first,
+		.near_side = header->ground_near_side > 1.0f ? header->ground_near_side : 1.0f,
+		.grain_metres = header->ground_grain_metres > 0.1f ? header->ground_grain_metres : 1.0f,
+		.grain_strength = GRAIN,
+		.relief = GRAIN_RELIEF,
+		.photo_gain = PHOTO_GAIN,
+		.sky_under = header->sky_under,
 	};
-	// A material's average is as light; the pictures' own numbers are its root, near enough.
-	for (uint32_t k = 0; k < 3; k++) {
-		look->sand_mean[k] = sqrtf(sand->average[k] > 0.0004f ? sand->average[k] : 0.0004f);
-		look->stony_mean[k] = sqrtf(stony->average[k] > 0.0004f ? stony->average[k] : 0.0004f);
-	}
 }

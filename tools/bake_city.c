@@ -485,6 +485,17 @@ static void sky_build(const char *assets, PackHeader *header)
 			out[3] = 255;
 		}
 	}
+	// The sky at the horizon, all the way round: what the far ground fades into.
+	double horizon[3] = { 0.0, 0.0, 0.0 };
+	const int32_t level_row = (int32_t)((float)SKY_HIGH / (1.0f + under)) - 4;
+	for (int32_t j = level_row - 6; j < level_row; j++)
+		for (int32_t i = 0; i < SKY_WIDE; i++)
+			for (uint32_t c = 0; c < 3; c++)
+				horizon[c] += sky.rgba[((size_t)j * SKY_WIDE + i) * 4 + c];
+	for (uint32_t c = 0; c < 3; c++)
+		header->sky_horizon[c] = (float)(horizon[c] / (6.0 * SKY_WIDE * 255.0));
+	printf("bake: the sky at the horizon is %.2f, %.2f, %.2f\n", (double)header->sky_horizon[0],
+		(double)header->sky_horizon[1], (double)header->sky_horizon[2]);
 	picture_free(&whole);
 	header->sky = texture_add(sky, PACK_DXT1);
 	header->sky_under = under;

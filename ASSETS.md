@@ -1,6 +1,22 @@
 # Assets
 
-The textures and models below are other people's work, published by [Poly Haven](https://polyhaven.com)
+## The map
+
+The map is a real place, the block round 4111 Boulder Highway in Las Vegas, made by the build from open surveys of
+it (`tools/map`, `tools/bake_city.c`). No business's name, sign or logo is in the game: the shapes are the place's,
+the names are not.
+
+- **Streets and building outlines:** © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, under
+  the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/). `tools/map/osm.json.gz` is that data
+  as OpenStreetMap gave it, fetched by `mac/map.sh`.
+- **The heights of the ground, the buildings and the trees:** the U.S. Geological Survey's 3D Elevation Program, a
+  laser scan from the air (`NV_ClarkCo_2_B22`, flown in 2022). Public domain.
+- **The colours of the ground and the roofs:** the U.S. Department of Agriculture's National Agriculture Imagery
+  Program, photographs from the air, served by the U.S. Geological Survey. Public domain.
+
+## Textures, models and the sky
+
+The textures, models and sky below are other people's work, published by [Poly Haven](https://polyhaven.com)
 under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/): public domain, free for any use, no credit
 asked. They are credited here all the same. The build fetches them (`tools/assets.txt`) and builds them into the
 game; none of their files is kept in this repository.

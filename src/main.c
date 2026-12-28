@@ -1,7 +1,12 @@
-// Action, phase two: a set to test on. A block of desert suburb under mountains, built by the build from photographs
-// and scans (tools/bake*.c, ASSETS.md), lit by a sun whose shadows the build baked, and a tank to drive through it.
-// Everything is drawn by the two radii: at its best inside the near radius and cheaper past it, the change made by
-// distance alone (src/world.h for the land, src/scene.h for what stands on it).
+// Action, phase two: a map to test on. A block of Las Vegas round a hotel on Boulder Highway, made by the build from
+// a survey of the real place (tools/map, tools/bake*.c, ASSETS.md): its ground photographed from the air, its
+// buildings and trees as a laser scan found them, lit by a sun whose shadows the build baked, under a photograph of
+// a sky, and a tank to drive through it. Everything is drawn by the two radii: at its best inside the near radius
+// and cheaper past it, the change made by distance alone (src/world.h for the land, src/scene.h for what stands on
+// it).
+//
+// The map has a border. Past it the town goes on, plainer, for a kilometre and more, and a clock runs: ten seconds,
+// and whoever is out there is put back in the middle.
 //
 // The controls. In the tank: the left stick drives and steers, the right one looks, and the turret follows the look.
 // Y leaves the tank for an eye that flies, and comes back: flying, the left stick moves (a click of it for speed),
@@ -43,7 +48,8 @@ enum {
 	MAX_HEIGHT = 720,
 	CONTROLLERS = 4,
 	// Frames 1 to CHECK_VIEWS are the checks' own: plain views the app reads back. Frame 0 lands on whatever eDRAM
-	// held. The first two look down on the set, the third along its street, the last at the sky.
+	// held. The first two look down on the map from high over its middle, the third along the ground, the last at
+	// the sky.
 	CHECK_VIEWS = 4,
 	VIEW_DOWN = 0,
 	VIEW_DOWN_AGAIN = 1,
@@ -84,6 +90,11 @@ static const float NEAR_RADIUS_MIN = 10.0f;
 static const float NEAR_RADIUS_MAX = 200.0f;
 static const float BLEND = 15.0f;
 static const float BLEND_MIN = 1.0f;
+// How long a player may be past the border before they are put back at the start, seconds.
+static const float OUT_OF_BOUNDS_SECONDS = 10.0f;
+static const uint32_t WARNING_ARGB = 0xFFFF5A36;
+// How high over the start the checks' views down look from, metres.
+static const float CHECK_HEIGHT = 420.0f;
 static const char SCENE_PATH[] = "game:/scene.bin";
 
 typedef struct {
@@ -247,7 +258,7 @@ static void fly(Player *player, const Scene *scene, const World *world, const Pa
 	player->eye = vec3_add(player->eye, vec3_scale(forward, pad->move_y * speed));
 	player->eye = vec3_add(player->eye, vec3_scale(right, pad->move_x * speed));
 	player->eye.y += pad->rise * speed;
-	const float map = (float)WORLD_CELLS;
+	const float map = WORLD_SIZE;
 	player->eye.x = clampf(player->eye.x, EDGE, map - EDGE);
 	player->eye.z = clampf(player->eye.z, EDGE, map - EDGE);
 	const float lowest = scene_height(scene, world, player->eye.x, player->eye.z) + 0.4f;
@@ -258,6 +269,24 @@ static void draw_line(int32_t x, int32_t y, uint32_t scale, const char *text)
 {
 	xsdk_text_draw(x + (int32_t)scale, y + (int32_t)scale, scale, TEXT_SHADOW_ARGB, text);
 	xsdk_text_draw(x, y, scale, TEXT_ARGB, text);
+}
+
+// The warning past the border, in the middle of the screen: how many seconds are left to come back in.
+static void draw_warning(uint32_t width, uint32_t height, float left)
+{
+	char line[TEXT_MAX];
+	const uint32_t whole = left > 0.0f ? (uint32_t)left + 1 : 0;
+	(void)snprintf(line, sizeof line, "Back to the start in %u", (unsigned)whole);
+	static const char title[] = "OUT OF BOUNDS";
+	uint32_t wide = 0;
+	uint32_t high = 0;
+	xsdk_text_measure(title, 4, &wide, &high);
+	const int32_t top = (int32_t)height / 2 - 110;
+	const int32_t title_x = ((int32_t)width - (int32_t)wide) / 2;
+	xsdk_text_draw(title_x + 3, top + 3, 4, TEXT_SHADOW_ARGB, title);
+	xsdk_text_draw(title_x, top, 4, WARNING_ARGB, title);
+	xsdk_text_measure(line, 2, &wide, &high);
+	draw_line(((int32_t)width - (int32_t)wide) / 2, top + 96, 2, line);
 }
 
 // The text over the picture: what the radii are set to and what the frame cost, then the controls.
@@ -290,13 +319,13 @@ static void check_camera(const Scene *scene, uint32_t view, Vec3 *eye, float *ya
 	switch (view) {
 	case VIEW_DOWN:
 	case VIEW_DOWN_AGAIN:
-		// Over the middle of the set, looking down at its own ground.
-		*eye = vec3((float)WORLD_SET_X, (float)WORLD_SET_GROUND + 45.0f, (float)WORLD_SET_Z);
+		// High over the middle of the map, looking down on its roofs.
+		*eye = vec3(header->start[0], header->start[1] + CHECK_HEIGHT, header->start[2]);
 		*yaw = 0.0f;
 		*pitch = -1.4f;
 		break;
 	case VIEW_STREET:
-		// Over the tank, looking along the street.
+		// Over the tank, looking along the ground.
 		*eye = standing;
 		*yaw = header->start_yaw;
 		*pitch = -0.1f;
@@ -326,7 +355,7 @@ static void log_run(Run *run)
 }
 
 // Each frame: read the controller, move the tank or the eye, choose the land's pieces and each thing's form for where
-// the eye now is and looks, draw the sky, the land, the set and the tank into eDRAM, then resolve eDRAM into the next
+// the eye now is and looks, draw the sky, the land, the map and the tank into eDRAM, then resolve eDRAM into the next
 // front buffer and show it. What is drawn is chosen in the frame that draws it, from the eye as it is in that frame,
 // so however fast the view turns there is never a frame that shows what an earlier one chose.
 static void run(const Ground *ground, Scene *scene, const World *world, uint32_t width, uint32_t height)
@@ -343,8 +372,14 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 	};
 	player.eye = tank_eye(&tank, scene, world, player.yaw, player.pitch);
 	xsdk_log_write("app: the tank starts at %.1f, %.2f, %.1f", (double)tank.at.x, (double)tank.at.y, (double)tank.at.z);
-	check("app: the tank starts on the set's own ground, a little over the land's",
-		tank.at.y > (float)WORLD_SET_GROUND + 0.02f && tank.at.y < (float)WORLD_SET_GROUND + 0.6f);
+	const PackHeader *const header = scene->header;
+	check("app: the tank starts on the ground, inside the border",
+		world_inside(header->border, header->border_count, tank.at.x, tank.at.z) &&
+			fabsf(tank.at.y - world_height(world, tank.at.x, tank.at.z)) < 0.01f);
+	check("app: a place two kilometres from the start is past the border",
+		!world_inside(header->border, header->border_count, tank.at.x + 2000.0f, tank.at.z));
+	float out_seconds = 0.0f;
+	uint32_t times_put_back = 0;
 	check_selection(world, &player, player.eye, aspect);
 	Run all = { 0 };
 	Run lately = { 0 };
@@ -390,6 +425,21 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 				orders.aim_pitch = player.pitch;
 			}
 			tank_move(&tank, scene, world, &orders, seconds);
+			// The border: whoever is past it, the tank or the eye that flies, has ten seconds to come back.
+			const Vec3 at = player.flying ? player.eye : tank.at;
+			const bool inside = world_inside(header->border, header->border_count, at.x, at.z);
+			if (world_out_of_bounds(&out_seconds, inside, seconds, OUT_OF_BOUNDS_SECONDS)) {
+				times_put_back++;
+				xsdk_log_write("app: past the border at %.0f, %.0f for %.0f s: back to the start", (double)at.x, (double)at.z,
+					(double)OUT_OF_BOUNDS_SECONDS);
+				if (player.flying) {
+					player.eye = vec3(header->start[0], header->start[1] + EYE_HEIGHT + 1.5f, header->start[2]);
+				} else {
+					tank_start(&tank, scene, world);
+					player.yaw = tank.yaw;
+					player.pitch = -0.14f;
+				}
+			}
 		}
 
 		Vec3 eye = player.flying ? player.eye : tank_eye(&tank, scene, world, player.yaw, player.pitch);
@@ -430,10 +480,8 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 			if (!checking)
 				ground_draw_sky(ground, &view, &land_look);
 			land_triangles = ground_draw(ground, &view, &land_look, &ranges, patches, pieces);
-			// The views down on the set draw its ground alone, to see which way round its faces go.
-			const bool down = checking && frame - 1 <= VIEW_DOWN_AGAIN;
-			drawn = scene_draw(scene, &frustum, down);
-			if (!down) {
+			drawn = scene_draw(scene, &frustum);
+			{
 				const SceneCount tank_drawn = tank_draw(&tank, scene);
 				drawn.things += tank_drawn.things;
 				drawn.draws += tank_drawn.draws;
@@ -441,6 +489,8 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 			}
 			scene_end(scene);
 		}
+		if (out_seconds > 0.0f && !checking)
+			draw_warning(width, height, OUT_OF_BOUNDS_SECONDS - out_seconds);
 		if (player.text && !checking && frame > 0)
 			draw_text(&player, &tank, height, frames_per_second, shown, shown_land);
 		// The resolve copies eDRAM into the front buffer, then clears eDRAM for the next frame: to the checks' own
@@ -483,6 +533,7 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 		}
 	}
 	log_run(&lately);
+	xsdk_log_write("app: put back from past the border %u times", (unsigned)times_put_back);
 	if (all.frames >= 600) {
 		xsdk_log_write("app: in all %u frames at %.1f a second, %u of them slow", (unsigned)all.frames,
 			1e6 * (double)all.frames / (double)all.frame_us, (unsigned)all.slow_frames);
@@ -494,7 +545,7 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 
 int main(void)
 {
-	xsdk_log_write("app: Action, a set to test on; press Back to end");
+	xsdk_log_write("app: Action, a map to test on; press Back to end");
 	const NTSTATUS splash = xsdk_splash_show(SPLASH_MS);
 	if (!NT_SUCCESS(splash))
 		xsdk_log_write("app: xsdk_splash_show failed: 0x%08X", (unsigned)splash);
@@ -522,12 +573,12 @@ int main(void)
 		return 1;
 	const uint64_t ground_made = now_us();
 	const bool loaded = scene_load(&scene, SCENE_PATH);
-	check("app: the set's pack, scene.bin beside the .xex, is this build's and was read whole", loaded);
+	check("app: the map's pack, scene.bin beside the .xex, is this build's and was read whole", loaded);
 	if (!loaded) {
 		log_checks();
 		return 1;
 	}
-	xsdk_log_write("app: the world took %u ms to make, the land %u ms and the set %u ms to read and build",
+	xsdk_log_write("app: the world took %u ms to make, the land %u ms and the map %u ms to read and build",
 		(unsigned)((world_made - start) / 1000), (unsigned)((ground_made - world_made) / 1000),
 		(unsigned)((now_us() - ground_made) / 1000));
 	uint32_t width = 0;
@@ -611,16 +662,16 @@ static bool read_frame(uint32_t address, uint32_t width, uint32_t height)
 	return true;
 }
 
-// A check's frame, read back once the GPU has finished it. Such a frame has the land in one plain colour, the set's
-// own ground in another and everything that stands on them in a third, on a clear colour, with no sky.
+// A check's frame, read back once the GPU has finished it. Such a frame has the land in one plain colour and
+// everything that stands on it in another, on a clear colour, with no sky.
 //
 // With no roll, a column of the screen is one upright slice of the world, and ground that is a height at each place
 // can't hide sky below it: so down every column, once the ground starts, the rest is ground or what stands on it. A
 // pixel of the clear colour under ground is a hole: a seam open between two pieces, or a piece left out.
 //
-// The first view looks down on the set, which from there is all its own ground, single faces seen from above: if
-// they don't show, the console takes a face's front the other way round from what scene.c assumed, and the app turns
-// it about before the second view, which looks again.
+// The first view looks down on the map from high over its middle, where roofs lie below, single faces seen from
+// above: if none show, the console takes a face's front the other way round from what scene.c assumed, and the app
+// turns it about before the second view, which looks again.
 static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t height, uint32_t view, uint32_t pieces,
 	uint32_t whole_pieces, SceneCount drawn)
 {
@@ -630,7 +681,6 @@ static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t 
 		xsdk_log_write("app: xsdk_gpu_wait failed: 0x%08X", (unsigned)status);
 	const bool got = NT_SUCCESS(status) && read_frame(address, width, height);
 	uint32_t land_pixels = 0;
-	uint32_t set_pixels = 0;
 	uint32_t thing_pixels = 0;
 	uint32_t other_pixels = 0;
 	uint32_t holes = 0;
@@ -649,15 +699,13 @@ static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t 
 			const bool dark_green = (pixel >> 8 & 0xFF) < 0x40;
 			const bool dark_blue = (pixel & 0xFF) < 0x40;
 			const bool land = red && dark_green && blue;
-			const bool set = dark_red && dark_green && blue;
 			const bool thing = red && green && dark_blue;
 			const bool clear = dark_red && green && dark_blue;
 			land_pixels += land;
-			set_pixels += set;
 			thing_pixels += thing;
-			if (!land && !set && !thing && !clear && !other_pixels++)
+			if (!land && !thing && !clear && !other_pixels++)
 				first_other = pixel;
-			if (land || set) {
+			if (land) {
 				below_ground = true;
 			} else if (clear && below_ground && !holes++) {
 				first_hole_x = x;
@@ -667,11 +715,10 @@ static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t 
 		ground_columns += below_ground;
 	}
 	xsdk_log_write("app: check view %u drew %u pieces of land of %u, and %u things in %u draws and %u triangles; %u pixels"
-				   " of land, %u of the set's ground, %u of things, %u of none of these; %u columns with ground, %u holes;"
-				   " read in %u ms",
+				   " of land, %u of things, %u of neither; %u columns with ground, %u holes; read in %u ms",
 		(unsigned)view, (unsigned)pieces, (unsigned)whole_pieces, (unsigned)drawn.things, (unsigned)drawn.draws,
-		(unsigned)drawn.triangles, (unsigned)land_pixels, (unsigned)set_pixels, (unsigned)thing_pixels,
-		(unsigned)other_pixels, (unsigned)ground_columns, (unsigned)holes, (unsigned)((now_us() - start) / 1000));
+		(unsigned)drawn.triangles, (unsigned)land_pixels, (unsigned)thing_pixels, (unsigned)other_pixels,
+		(unsigned)ground_columns, (unsigned)holes, (unsigned)((now_us() - start) / 1000));
 	if (holes)
 		xsdk_log_write("app: the first hole is at %u, %u", (unsigned)first_hole_x, (unsigned)first_hole_y);
 	if (other_pixels)
@@ -681,27 +728,28 @@ static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t 
 	switch (view) {
 	case VIEW_DOWN:
 		// Not a check that can fail: it finds which way round the console takes a face.
-		if (got && set_pixels < all_pixels / 2) {
-			xsdk_log_write("app: the set's ground didn't show from above with fronts counter-clockwise: taking them clockwise");
+		if (got && thing_pixels < all_pixels / 50) {
+			xsdk_log_write("app: the roofs didn't show from above with fronts counter-clockwise: taking them clockwise");
 			scene_winding(scene, true);
 		} else {
-			xsdk_log_write("app: the set's ground shows from above with fronts counter-clockwise");
+			xsdk_log_write("app: the roofs show from above with fronts counter-clockwise");
 		}
 		break;
 	case VIEW_DOWN_AGAIN:
-		check("app: from above, the set is its own ground, faces the right way round and no hole in it",
-			got && set_pixels > all_pixels * 9 / 10 && holes == 0 && other_pixels == 0);
+		check("app: from above, the map is land and roofs, faces the right way round and no hole in it",
+			got && thing_pixels > all_pixels / 50 && land_pixels > all_pixels / 4 &&
+				land_pixels + thing_pixels == all_pixels);
 		break;
 	case VIEW_STREET:
 		(void)snprintf(name, sizeof name, "app: check view %u shows ground down every column with no hole in it", (unsigned)view);
 		check(name, got && holes == 0 && other_pixels == 0 && ground_columns == width);
-		check("app: along the street the set's ground and what stands on it both show",
-			set_pixels > all_pixels / 20 && thing_pixels > all_pixels / 20);
+		check("app: along the ground the land and what stands on it both show",
+			land_pixels > all_pixels / 20 && thing_pixels > all_pixels / 200);
 		check("app: the view draws fewer pieces of land than lie about the eye", pieces > 0 && pieces < whole_pieces);
 		break;
 	default:
 		check("app: a view of the sky alone shows no ground and nothing standing",
-			got && land_pixels == 0 && set_pixels == 0 && thing_pixels == 0 && other_pixels == 0);
+			got && land_pixels == 0 && thing_pixels == 0 && other_pixels == 0);
 		break;
 	}
 }

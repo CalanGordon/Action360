@@ -111,7 +111,7 @@ void tank_move(Tank *tank, const Scene *scene, const World *world, const TankOrd
 	tank->yaw = wrapped(tank->yaw + turn * seconds);
 	tank->at.x += cosf(tank->yaw) * tank->speed * seconds;
 	tank->at.z += sinf(tank->yaw) * tank->speed * seconds;
-	const float map = (float)WORLD_CELLS;
+	const float map = WORLD_SIZE;
 	tank->at.x = clampf(tank->at.x, EDGE, map - EDGE);
 	tank->at.z = clampf(tank->at.z, EDGE, map - EDGE);
 	// Each track runs as the hull moves and turns: the outer one further.

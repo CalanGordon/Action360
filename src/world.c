@@ -618,3 +618,31 @@ bool world_check_culled(const World *world, const WorldRanges *ranges, Vec3 eye,
 	}
 	return true;
 }
+
+// The border
+
+bool world_inside(const float corners[][2], uint32_t count, float x, float z)
+{
+	// A line from the place along x crosses the border an odd number of times if the place is inside it.
+	bool inside = false;
+	for (uint32_t i = 0, j = count - 1; i < count; j = i++) {
+		const float *const a = corners[i];
+		const float *const b = corners[j];
+		if ((a[1] > z) != (b[1] > z) && x < a[0] + (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]))
+			inside = !inside;
+	}
+	return count >= 3 && inside;
+}
+
+bool world_out_of_bounds(float *out_seconds, bool inside, float seconds, float limit)
+{
+	if (inside) {
+		*out_seconds = 0.0f;
+		return false;
+	}
+	*out_seconds += seconds;
+	if (*out_seconds < limit)
+		return false;
+	*out_seconds = 0.0f;
+	return true;
+}

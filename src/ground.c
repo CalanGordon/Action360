@@ -5,7 +5,6 @@
 #include <string.h>
 
 #include "app_shaders.h"
-#include "assets.h"
 #include "xsdk/kernel.h"
 #include "xsdk/log.h"
 
@@ -19,25 +18,25 @@ enum {
 	QUARTER_INDICES = WHOLE_INDICES / 4,
 	INDICES = WHOLE_INDICES + 4 * QUARTER_INDICES,
 	INDICES_BYTES = INDICES * 2,
-	SKY_CORNERS = 6,
+	// The sky's dome: this many strips round and rows down, two triangles to each piece.
+	SKY_ROUND = 64,
+	SKY_DOWN = 16,
+	SKY_CORNERS = SKY_ROUND * SKY_DOWN * 6,
 	SKY_BYTES = SKY_CORNERS * CORNER_BYTES,
 	MAX_ANISOTROPY = 4,
 	// Where in ground.vert's constants a piece's own start: after the matrix and the eye.
 	PIECE_REGISTER = 5,
 	PIECE_REGISTERS = 3,
 	// ground.frag's own constants, after the light.
-	OWN_REGISTERS = 4,
+	OWN_REGISTERS = 3,
 };
 
 _Static_assert(GROUND_VERT_PUSH_REGISTERS == PIECE_REGISTER + PIECE_REGISTERS, "ground.vert takes a mat4 and four vec4");
-_Static_assert(GROUND_FRAG_PUSH_REGISTERS == GROUND_LIGHT_REGISTERS + OWN_REGISTERS, "ground.frag takes the light and four vec4");
-_Static_assert(SKY_VERT_PUSH_REGISTERS == 3, "sky.vert takes three vec4");
-_Static_assert(SKY_FRAG_PUSH_REGISTERS == 4, "sky.frag takes four vec4");
+_Static_assert(GROUND_FRAG_PUSH_REGISTERS == GROUND_LIGHT_REGISTERS + OWN_REGISTERS, "ground.frag takes the light and three vec4");
+_Static_assert(SKY_VERT_PUSH_REGISTERS == 5, "sky.vert takes a mat4 and a vec4");
 
-// The sky overhead, as light; at the horizon it is the haze's (src/scene.c).
-static const float ZENITH[3] = { 0.26f, 0.51f, 1.09f };
-// How many times larger a ground picture's second laying is than its first (ground.frag): no whole number, so the
-// two never line up.
+// How many times larger the grain's second laying is than its first (ground.frag): no whole number, so the two never
+// line up.
 static const float WIDE = 9.3f;
 
 // Each level's colour in the view that shows them, the finest first.
@@ -161,47 +160,29 @@ static bool make_indices(Ground *ground)
 
 static bool make_sky(Ground *ground)
 {
-	static const float corners[SKY_CORNERS][4] = {
-		{ -1, -1, 0, 1 }, { 1, -1, 0, 1 }, { -1, 1, 0, 1 }, { -1, 1, 0, 1 }, { 1, -1, 0, 1 }, { 1, 1, 0, 1 },
-	};
 	ground->sky = xsdk_gpu_alloc(SKY_BYTES);
 	if (!ground->sky) {
 		xsdk_log_write("ground: xsdk_gpu_alloc failed for the sky");
 		return false;
 	}
-	write_words(ground->sky, corners, SKY_BYTES);
+	// Each piece of the dome is two triangles; a corner is how far round and how far down (sky.vert).
+	static const uint32_t order[6][2] = { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 0, 1 }, { 1, 0 }, { 1, 1 } };
+	uint32_t at = 0;
+	for (uint32_t down = 0; down < SKY_DOWN; down++) {
+		for (uint32_t across = 0; across < SKY_ROUND; across++) {
+			for (uint32_t k = 0; k < 6; k++) {
+				const float corner[4] = { (float)(across + order[k][0]) / (float)SKY_ROUND,
+					(float)(down + order[k][1]) / (float)SKY_DOWN, 0.0f, 1.0f };
+				write_words(ground->sky + at, corner, CORNER_BYTES);
+				at += CORNER_BYTES / 4;
+			}
+		}
+	}
 	xsdk_gpu_invalidate(xsdk_gpu_address(ground->sky), SKY_BYTES);
 	return true;
 }
 
 // A baked picture into a texture: all its levels, the largest first (tools/bake.c).
-static bool make_picture(XsdkTexture *texture, const uint8_t *bytes, uint32_t size_bytes, uint32_t side, const char *name)
-{
-	uint32_t levels = 0;
-	uint32_t expected = 0;
-	for (uint32_t level_side = side; level_side > 0; level_side /= 2) {
-		levels++;
-		expected += level_side * level_side * 4;
-	}
-	if (size_bytes != expected) {
-		xsdk_log_write("ground: the picture of the %s is %u bytes, not %u", name, (unsigned)size_bytes, (unsigned)expected);
-		return false;
-	}
-	const NTSTATUS status = xsdk_texture_create(texture, XSDK_FORMAT_A8R8G8B8, side, side, levels, true);
-	if (!NT_SUCCESS(status)) {
-		xsdk_log_write("ground: xsdk_texture_create failed for the %s: 0x%08X", name, (unsigned)status);
-		return false;
-	}
-	uint32_t at = 0;
-	uint32_t level = 0;
-	for (uint32_t level_side = side; level_side > 0; level_side /= 2) {
-		xsdk_texture_upload(texture, level++, bytes + at, level_side * 4);
-		at += level_side * level_side * 4;
-	}
-	xsdk_gpu_invalidate(texture->address, texture->size_bytes);
-	return true;
-}
-
 static bool make_shaders(Ground *ground)
 {
 	NTSTATUS status = xsdk_shader_load(&ground->vertex, ground_vert.container, ground_vert.container_bytes);
@@ -229,10 +210,7 @@ bool ground_create(Ground *ground, const World *world)
 	memset(ground, 0, sizeof *ground);
 	if (!make_shaders(ground) || !make_pieces(ground, world) || !make_indices(ground) || !make_sky(ground))
 		return false;
-	if (!make_picture(&ground->normals, assets_normals, assets_normals_bytes, WORLD_MAP_TEXELS, "map's normals") ||
-		!make_picture(&ground->colours, assets_colours, assets_colours_bytes, WORLD_MAP_TEXELS, "map's colours"))
-		return false;
-	// The map's pictures stop at its edge. The ground's photographs repeat.
+	// The photographs from the air stop at their edges. The grain repeats, and the sky goes round.
 	XsdkSampler sampler = {
 		.mag_filter = XSDK_FILTER_LINEAR,
 		.min_filter = XSDK_FILTER_LINEAR,
@@ -245,6 +223,11 @@ bool ground_create(Ground *ground, const World *world)
 	sampler.address_u = XSDK_ADDRESS_WRAP;
 	sampler.address_v = XSDK_ADDRESS_WRAP;
 	xsdk_texture_sampler_state(&ground->picture_sampler, &sampler);
+	sampler.address_v = XSDK_ADDRESS_CLAMP;
+	sampler.max_anisotropy = 1;
+	xsdk_texture_sampler_state(&ground->sky_sampler, &sampler);
+	const XsdkRaster both_sides = { .cull = XSDK_CULL_NONE };
+	xsdk_gpu_raster_state(&ground->both_sides, &both_sides);
 	const XsdkDepthStencil depth = {
 		.depth_test = true,
 		.depth_write = true,
@@ -256,8 +239,6 @@ bool ground_create(Ground *ground, const World *world)
 
 void ground_free(Ground *ground)
 {
-	xsdk_texture_free(&ground->colours);
-	xsdk_texture_free(&ground->normals);
 	if (ground->sky)
 		xsdk_gpu_free(ground->sky);
 	if (ground->indices)
@@ -297,21 +278,15 @@ void ground_draw_sky(const Ground *ground, const GroundView *view, const GroundL
 	xsdk_gpu_set_shaders(&ground->sky_vertex, &ground->sky_pixel);
 	xsdk_built_shader_set_literals(&sky_vert);
 	xsdk_built_shader_set_literals(&sky_frag);
-	const float rays[SKY_VERT_PUSH_REGISTERS * 4] = {
-		view->right.x, view->right.y, view->right.z, 0.0f,
-		view->up.x, view->up.y, view->up.z, 0.0f,
-		view->forward.x, view->forward.y, view->forward.z, 0.0f,
-	};
-	xsdk_gpu_set_vertex_constants(SKY_VERT_PUSH, rays, SKY_VERT_PUSH_REGISTERS);
-	// The light's registers, as object.frag lists them: 1 the sun, 4 the haze, 5 the sun's glow.
-	const float *const light = look->light;
-	const float sky[SKY_FRAG_PUSH_REGISTERS * 4] = {
-		light[4], light[5], light[6], 0.0f,
-		light[16], light[17], light[18], 0.0f,
-		ZENITH[0], ZENITH[1], ZENITH[2], 0.0f,
-		light[20], light[21], light[22], 0.0f,
-	};
-	xsdk_gpu_set_pixel_constants(SKY_FRAG_PUSH, sky, SKY_FRAG_PUSH_REGISTERS);
+	xsdk_gpu_set_raster(&ground->both_sides);
+	float frame[SKY_VERT_PUSH_REGISTERS * 4];
+	memcpy(frame, view->clip.m, sizeof view->clip.m);
+	frame[16] = view->eye.x;
+	frame[17] = view->eye.y;
+	frame[18] = view->eye.z;
+	frame[19] = look->sky_under;
+	xsdk_gpu_set_vertex_constants(SKY_VERT_PUSH, frame, SKY_VERT_PUSH_REGISTERS);
+	xsdk_gpu_set_texture(SKY_FRAG_SAMPLER_0_0, look->sky, &ground->sky_sampler);
 	xsdk_gpu_set_vertices(0, xsdk_gpu_address(ground->sky), SKY_BYTES);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_LIST, SKY_CORNERS);
 }
@@ -341,24 +316,22 @@ uint32_t ground_draw(const Ground *ground, const GroundView *view, const GroundL
 	xsdk_gpu_set_vertex_constants(GROUND_VERT_PUSH, frame, PIECE_REGISTER);
 	xsdk_gpu_set_pixel_constants(GROUND_FRAG_PUSH, look->light, GROUND_LIGHT_REGISTERS);
 	const float own[OWN_REGISTERS * 4] = {
-		1.0f / (float)WORLD_CELLS, view->rings ? 1.0f : 0.0f, look->sand_relief, 0.0f,
-		1.0f / look->sand_metres, 1.0f / (look->sand_metres * WIDE), 1.0f / look->stony_metres,
-		1.0f / (look->stony_metres * WIDE),
-		1.0f / look->sand_mean[0], 1.0f / look->sand_mean[1], 1.0f / look->sand_mean[2], 0.0f,
-		1.0f / look->stony_mean[0], 1.0f / look->stony_mean[1], 1.0f / look->stony_mean[2], 0.0f,
+		1.0f / WORLD_SIZE, view->rings ? 1.0f : 0.0f, look->relief, look->photo_gain,
+		look->near_first, 1.0f / look->near_side, 0.0f, 0.0f,
+		1.0f / look->grain_metres, 1.0f / (look->grain_metres * WIDE), look->grain_strength, 0.0f,
 	};
 	xsdk_gpu_set_pixel_constants(GROUND_FRAG_PUSH + GROUND_LIGHT_REGISTERS, own, OWN_REGISTERS);
-	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_0, &ground->normals, &ground->map_sampler);
-	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_1, &ground->colours, &ground->map_sampler);
-	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_2, look->sand, &ground->picture_sampler);
-	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_3, look->sand_lean, &ground->picture_sampler);
-	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_4, look->stony, &ground->picture_sampler);
+	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_0, look->photo_far, &ground->map_sampler);
+	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_1, look->photo_near, &ground->map_sampler);
+	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_2, look->kinds, &ground->map_sampler);
+	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_3, look->grain, &ground->picture_sampler);
+	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_4, look->lean, &ground->picture_sampler);
 	xsdk_gpu_set_texture(GROUND_FRAG_SAMPLER_0_5, look->sun, look->sun_sampler);
 
 	uint32_t triangles = 0;
 	for (uint32_t n = 0; n < count; n++) {
 		const WorldPatch *const patch = &patches[n];
-		const float cell = (float)(1u << patch->level);
+		const float cell = (float)(1u << patch->level) * WORLD_CELL;
 		const float *const tint = view->plain ? PLAIN_TINT : LEVEL_TINTS[patch->level];
 		const float constants[PIECE_REGISTERS * 4] = {
 			(float)patch->x * (float)WORLD_PIECE_CELLS * cell, (float)patch->z * (float)WORLD_PIECE_CELLS * cell, cell, cell,

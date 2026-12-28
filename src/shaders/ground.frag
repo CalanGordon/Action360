@@ -1,26 +1,28 @@
 #version 450
-// The land's look, which owes nothing to how finely its mesh is drawn: its shape's light comes from pictures of the
-// whole map, so a hill is lit the same at every level of detail, and its surface is two photographs, sand and stony
-// ground, laid over it by the metre.
+// The land's look, which owes nothing to how finely its mesh is drawn. Its colour is a photograph of the real
+// ground from the air: one of all the world, and a finer one of its middle, where the game is played, with what
+// stood on the ground cleaned out of it. The photograph is a quarter of a metre a texel at its best, so near the
+// eye the ground's grain comes from photographs of tarmac, concrete, sand and gravel taken close, each laid where
+// a third picture says the ground is made of it, and each only as brighter or darker than its own average.
 //
-// The near radius is here. Inside it the ground has its fine relief; over the blend before the radius that goes, and
-// at the radius it is gone. Relief averages flat, so the ground is as light with it as without. A photograph laid by
-// the metre would show its repeats from far off, so each is laid a second time some nine times larger, and the two
-// multiplied: near, the small one gives the grain and the large one the patches; far, the small one has blurred to
-// its mean, which the multiplying takes out, and the patches are left as they were. Nothing changes at any one
-// distance, so there is no line.
+// So nothing has to change with distance: far off a grain's picture has blurred to its average, which leaves the
+// photograph from the air as it is, and near to it adds what that photograph is too coarse to hold. The lean of
+// the grain goes over the blend before the near radius, and it averages flat, so the ground is as light with it
+// as without. There is no line.
 
 layout(location = 0) in vec3 v_world;
 layout(location = 1) in vec4 v_tint;
 layout(location = 0) out vec4 o_color;
-// The whole map. rg: the land's normal, x and z. b: how much of the sky it sees. a: how stony it is.
-layout(set = 0, binding = 0) uniform sampler2D u_normals;
-// The whole map. rgb: what the ground's colour is multiplied by, half for 1. a: how much of the sun it sees.
-layout(set = 0, binding = 1) uniform sampler2D u_colours;
-layout(set = 0, binding = 2) uniform sampler2D u_sand;
-// The sand's lean: its x in alpha and its y in green.
-layout(set = 0, binding = 3) uniform sampler2D u_sand_lean;
-layout(set = 0, binding = 4) uniform sampler2D u_stony;
+// The photograph of all the world, and the finer one of its middle.
+layout(set = 0, binding = 0) uniform sampler2D u_far;
+layout(set = 0, binding = 1) uniform sampler2D u_near;
+// Over the finer photograph's square. rgb: how much of the ground is concrete, sand and gravel, the rest tarmac.
+// a: how much of the sky it sees past what stands round it.
+layout(set = 0, binding = 2) uniform sampler2D u_kinds;
+// The four kinds' grain, tarmac's in red, then concrete's, sand's and gravel's in alpha: half for its average.
+layout(set = 0, binding = 3) uniform sampler2D u_grain;
+// A grain's lean: its x in alpha and its y in green.
+layout(set = 0, binding = 4) uniform sampler2D u_lean;
 // The sun's picture of the set (object.frag).
 layout(set = 0, binding = 5) uniform sampler2D u_sun;
 layout(push_constant) uniform Push {
@@ -45,15 +47,13 @@ layout(push_constant) uniform Push {
 	vec4 turret_sun;
 	vec4 relief;
 	// The ground's own.
-	// x: 1 over the map's side, metres. y: 1 for the view that shows the levels. z: how deep the relief is.
+	// x: 1 over the world's side, metres. y: 1 for the view that shows the levels. z: how deep the grain's lean is.
+	// w: what the photograph is taken down by, its own daylight out.
 	vec4 map;
-	// x: how many times a metre the sand's picture repeats. y: the same for its larger laying. z, w: the stony
-	// ground's.
-	vec4 repeats;
-	// rgb: 1 over the sand's mean colour.
-	vec4 sand_mean;
-	// rgb: 1 over the stony ground's mean colour.
-	vec4 stony_mean;
+	// x: where the finer photograph's square starts, on x and on z. y: 1 over its side.
+	vec4 inner;
+	// x: how many times a metre the grain repeats. y: the same for its larger laying. z: how strong the grain is.
+	vec4 grain;
 } pc;
 
 void main()
@@ -62,28 +62,31 @@ void main()
 	float away = length(from_eye);
 	vec3 look = from_eye * (1.0 / max(away, 0.001));
 	vec2 place = v_world.xz * pc.map.x;
-	vec4 land = texture(u_normals, place);
-	vec4 paint = texture(u_colours, place);
-	vec3 sand = texture(u_sand, v_world.xz * pc.repeats.x).rgb;
-	vec3 sand_wide = texture(u_sand, v_world.xz * pc.repeats.y).rgb;
-	vec4 lean = texture(u_sand_lean, v_world.xz * pc.repeats.x);
-	vec3 stony = texture(u_stony, v_world.xz * pc.repeats.z).rgb;
-	vec3 stony_wide = texture(u_stony, v_world.xz * pc.repeats.w).rgb;
-
+	vec2 inner = (v_world.xz - vec2(pc.inner.x)) * pc.inner.y;
+	vec3 far_photo = texture(u_far, place).rgb;
+	vec3 near_photo = texture(u_near, inner).rgb;
+	vec4 kinds = texture(u_kinds, inner);
+	vec4 grain = texture(u_grain, v_world.xz * pc.grain.x);
+	vec4 grain_wide = texture(u_grain, v_world.xz * pc.grain.y);
+	vec4 lean = texture(u_lean, v_world.xz * pc.grain.x);
+	// 1 well inside the finer photograph's square, 0 at its edge and past it, by the place alone.
+	vec2 margin = min(inner, vec2(1.0) - inner);
+	float within = clamp(min(margin.x, margin.y) * 24.0, 0.0, 1.0);
 	// 1 inside the near radius, 0 past it, by the distance alone.
 	float going = clamp((away - pc.relief.x) * pc.relief.y, 0.0, 1.0);
 	float close = 1.0 - going * going * (3.0 - 2.0 * going);
 
-	// A picture's up is the way its v falls, which here is north.
-	vec2 slope = land.rg * 2.0 - 1.0;
-	vec3 flat_normal = normalize(vec3(slope.x, sqrt(max(1.0 - dot(slope, slope), 0.04)), slope.y));
-	vec2 tilt = (vec2(lean.a, lean.g) * 2.0 - 1.0) * (pc.map.z * close);
+	// The land is all but level, so its own normal is up; a picture's up is the way its v falls, which here is north.
+	vec3 flat_normal = vec3(0.0, 1.0, 0.0);
+	vec2 tilt = (vec2(lean.a, lean.g) * 2.0 - 1.0) * (pc.map.z * close * within);
 	vec3 normal = normalize(flat_normal + vec3(tilt.x, 0.0, -tilt.y));
-
-	// Stony where the map says so, its edge broken by the sand's own patches.
-	float stone = clamp((land.a - 0.45) * 5.0 + (sand_wide.g * pc.sand_mean.g - 1.0) * 2.0 + 0.5, 0.0, 1.0);
-	vec3 colour = mix(sand * sand_wide * pc.sand_mean.rgb, stony * stony_wide * pc.stony_mean.rgb, stone);
-	colour = colour * paint.rgb * 1.9922;
+	// Each kind's share of the ground here, and the grain that makes: 1 for no brighter or darker.
+	vec4 share = vec4(1.0 - kinds.r - kinds.g - kinds.b, kinds.rgb);
+	float fine = dot(share, grain) * 2.0 - 1.0;
+	float wide = dot(share, grain_wide) * 2.0 - 1.0;
+	float grained = 1.0 + (fine + wide * 0.6 + fine * wide) * (pc.grain.z * within);
+	vec3 colour = mix(far_photo, near_photo, within) * (pc.map.w * grained);
+	float sky_seen = mix(1.0, kinds.a, within);
 	colour = colour * colour;
 
 	// The sun's picture of the set, its four nearest texels each asked whether this place is before them.
@@ -99,7 +102,10 @@ void main()
 	vec4 seen = vec4(texture(u_sun, first).r, texture(u_sun, first + vec2(size.x, 0.0)).r,
 		texture(u_sun, first + vec2(0.0, size.y)).r, texture(u_sun, first + size).r);
 	vec4 open = step(vec4(depth), seen);
-	float sunned = mix(mix(open.x, open.y, part.x), mix(open.z, open.w, part.x), part.y) * paint.a;
+	// The sun's picture covers the middle of the map alone: over the last of it its shadows go, and past it all is lit.
+	vec2 sun_margin = min(in_sun.xy, vec2(1.0) - in_sun.xy);
+	float sun_covered = clamp(min(sun_margin.x, sun_margin.y) * 40.0, 0.0, 1.0) * step(in_sun.z, 0.9999);
+	float sunned = mix(1.0, mix(mix(open.x, open.y, part.x), mix(open.z, open.w, part.x), part.y), sun_covered);
 
 	// The tank's shadow (object.frag).
 	vec3 in_hull = vec3(dot(pc.hull_x.xyz, v_world) + pc.hull_x.w, dot(pc.hull_y.xyz, v_world) + pc.hull_y.w,
@@ -121,7 +127,7 @@ void main()
 	sunned = sunned * (1.0 - boxed);
 
 	float lit = max(dot(normal, pc.sun.xyz), 0.0) * sunned;
-	vec3 shade = colour * (pc.sunlight.rgb * lit + pc.skylight.rgb * (land.b * (0.6 + 0.4 * normal.y)));
+	vec3 shade = colour * (pc.sunlight.rgb * lit + pc.skylight.rgb * (sky_seen * (0.6 + 0.4 * normal.y)));
 
 	// The haze, which is the sky's colour at the horizon, and the screen's curve.
 	float toward = max(dot(look, pc.sun.xyz), 0.0);

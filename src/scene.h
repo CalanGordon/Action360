@@ -1,4 +1,4 @@
-// The set and all that stands on it, on the GPU: the pack the build baked (src/pack.h, tools/bake*.c), read from
+// The map and all that stands on it, on the GPU: the pack the build baked (src/pack.h, tools/bake*.c), read from
 // scene.bin beside the .xex, and the draws of a frame.
 //
 // The two radii, for things: a mesh has a near form and a far one, the far with a fraction of the triangles. A thing
@@ -51,8 +51,6 @@ typedef struct {
 	XsdkTexture sun;
 	volatile uint32_t *vertices;
 	volatile uint32_t *indices;
-	// The set's own ground, a byte a cell (src/pack.h).
-	uint8_t *surface;
 	SceneItem *items;
 	uint32_t item_count;
 	// Each thing's forms this frame (scene.c, FORM_*).
@@ -66,6 +64,8 @@ typedef struct {
 	XsdkDepthStencilState depth;
 	XsdkRasterState one_sided;
 	XsdkRasterState both_sides;
+	// The haze, as light: the sky's colour at the horizon.
+	float haze[3];
 	// The frame's light, as the pixel shaders take it, and its view.
 	float light[SCENE_LIGHT_REGISTERS * 4];
 	float clip[16];
@@ -92,19 +92,17 @@ void scene_boxes(Scene *scene, const float hull[3][4], const float hull_half[3],
 // Starts a frame's drawing: works out its light. Before ground_draw and the scene's own draws. seconds is the time
 // the wind goes by; plain draws everything in plain colours, for the checks.
 void scene_begin(Scene *scene, const GroundView *view, float seconds, bool plain);
-// Draws what stands still: every thing in view, in its form for its distance. only_ground draws the set's own ground
-// alone.
-SceneCount scene_draw(Scene *scene, const WorldFrustum *frustum, bool only_ground);
+// Draws what stands still: every thing in view, in its form for its distance.
+SceneCount scene_draw(Scene *scene, const WorldFrustum *frustum);
 // Draws one mesh at rows, its own axes into the world: a part of the tank. run is how far its picture has run.
 SceneCount scene_draw_mesh(Scene *scene, uint32_t mesh, const float rows[3][4], float run);
 // What the land is drawn with that the scene holds. After scene_begin.
 void scene_ground_look(const Scene *scene, GroundLook *look);
 // Ends the scene's draws, leaving the GPU's state as the text needs it.
 void scene_end(const Scene *scene);
-// The ground's height at a place: the set's own where it has any, else the land's.
+// The ground's height at a place.
 float scene_height(const Scene *scene, const World *world, float x, float z);
-// The colours the plain view gives the set's ground and everything else, as 0xAARRGGBB.
-extern const uint32_t scene_plain_ground_argb;
+// The colour the plain view gives everything that stands on the land, as 0xAARRGGBB.
 extern const uint32_t scene_plain_thing_argb;
 
 #endif

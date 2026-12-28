@@ -132,4 +132,12 @@ bool world_check(const World *world, const WorldRanges *ranges, Vec3 eye, const 
 bool world_check_culled(const World *world, const WorldRanges *ranges, Vec3 eye, const WorldFrustum *frustum,
 	const WorldPatch *patches, uint32_t count, char *why, size_t why_bytes);
 
+// The border: the edge of the ground a player may be on, as corners in order round it, x and z each. Whether a
+// place is inside it.
+bool world_inside(const float corners[][2], uint32_t count, float x, float z);
+// The clock that runs while a player is past the border. Steps *out_seconds, how long they have been out, by a
+// frame of seconds: back inside it starts again from nothing. True when it reaches limit, with the clock back at
+// nothing: the player is then put back at the start.
+bool world_out_of_bounds(float *out_seconds, bool inside, float seconds, float limit);
+
 #endif

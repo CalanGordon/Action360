@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 enum {
-	PACK_MAGIC = 0x41435406,
+	PACK_MAGIC = 0x41435407,
 	// A vertex: its place (three floats), its marks (four bytes: how much sky it sees, how it sways in wind, soot, and
 	// one spare), its normal and its tangent (four signed bytes each, the tangent's fourth the bitangent's sign), and
 	// its place on its picture (two floats). src/shaders/object.vert reads them in this order.
@@ -198,6 +198,9 @@ typedef struct {
 	// sky_under of a right angle under the horizon.
 	uint32_t sky;
 	float sky_under;
+	// The sky's colour at the horizon, averaged all the way round, as the picture's own numbers, 0 to 1: what the
+	// far ground fades into.
+	float sky_horizon[3];
 	// The edge of the ground a player may be on: border_count corners, x and z, in order round it. Past it a clock
 	// runs, and at its end the player is put back at the start.
 	uint32_t border_count;

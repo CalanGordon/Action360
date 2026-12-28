@@ -102,7 +102,10 @@ void main()
 	vec4 seen = vec4(texture(u_sun, first).r, texture(u_sun, first + vec2(size.x, 0.0)).r,
 		texture(u_sun, first + vec2(0.0, size.y)).r, texture(u_sun, first + size).r);
 	vec4 open = step(vec4(depth), seen);
-	float sunned = mix(mix(open.x, open.y, part.x), mix(open.z, open.w, part.x), part.y);
+	// The sun's picture covers the middle of the map alone: over the last of it its shadows go, and past it all is lit.
+	vec2 sun_margin = min(in_sun.xy, vec2(1.0) - in_sun.xy);
+	float sun_covered = clamp(min(sun_margin.x, sun_margin.y) * 40.0, 0.0, 1.0) * step(in_sun.z, 0.9999);
+	float sunned = mix(1.0, mix(mix(open.x, open.y, part.x), mix(open.z, open.w, part.x), part.y), sun_covered);
 
 	// The tank's shadow: how much of each of its boxes lies between this place and the sun.
 	vec3 in_hull = vec3(dot(pc.hull_x.xyz, v_world) + pc.hull_x.w, dot(pc.hull_y.xyz, v_world) + pc.hull_y.w,
