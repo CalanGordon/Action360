@@ -101,12 +101,12 @@ void smoke_burst(Smoke *smoke, Vec3 at, Vec3 away, const float dust[3])
 {
 	static const float FLASH[3] = { 0.55f, 0.5f, 0.45f };
 	static const float SOOT[3] = { 1.0f, 0.97f, 0.93f };
-	// The flash: bright, large at once, and gone in a seventh of a second.
+	// The flash: bright, large at once, and gone in a fifth of a second.
 	SmokePuff *const flash = puff_new(smoke);
 	flash->at = vec3_add(at, vec3_scale(away, 0.5f));
 	flash->size = flash->size_made = 3.0f;
 	flash->grow = 16.0f;
-	flash->life = 0.14f;
+	flash->life = 0.2f;
 	flash->thick = 3.0f;
 	flash->rise = 0.01f;
 	flash->glow = 8.0f;

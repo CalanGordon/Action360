@@ -660,7 +660,7 @@ void preview_draw(const char *folder, const PackHeader *header, const uint16_t *
 	// Smoke and dust (src/smoke.h), run by the console's own rules for as long as each picture says and drawn as the
 	// console draws it. The tank's smoke shells from the start, seen from behind the tank and then from high to one
 	// side, where most of the screen lies past the near radius; a shell's burst on the first building the trial hit,
-	// a tenth of a second on and again a second after that (smoke_5); and a fire before the next, half a minute on.
+	// a twentieth of a second on and again a second after that (smoke_5); and a fire before the next, half a minute on.
 	{
 		static Smoke smoke;
 		smoke_height = height;
@@ -685,10 +685,10 @@ void preview_draw(const char *folder, const PackHeader *header, const uint16_t *
 			back = vec3_normalize(back);
 			smoke_start(&smoke, wind, smoke_ground, NULL);
 			smoke_burst(&smoke, vec3_add(hurts[0].target, vec3_scale(back, 0.3f)), back, dust);
-			for (uint32_t step = 0; step < 6; step++)
+			for (uint32_t step = 0; step < 3; step++)
 				smoke_step(&smoke, 1.0f / 60.0f);
 			shot(folder, "smoke_3", hurts[0].eye, hurts[0].target, height, &hurts[0], &smoke);
-			for (uint32_t step = 0; step < 66; step++)
+			for (uint32_t step = 0; step < 69; step++)
 				smoke_step(&smoke, 1.0f / 60.0f);
 			shot(folder, "smoke_5", hurts[0].eye, hurts[0].target, height, &hurts[0], &smoke);
 			const uint32_t burnt = hurt_count > 1 ? 1 : 0;

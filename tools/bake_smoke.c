@@ -21,8 +21,8 @@
 
 enum {
 	// A cloud's picture, a side, and how many layers deep its volume is.
-	CELL = 128,
-	DEEP = 96,
+	CELL = 256,
+	DEEP = 128,
 	BLOBS = 7,
 };
 
