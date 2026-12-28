@@ -2,8 +2,8 @@
 // bakes it, and the two radii, for many eyes, radii and views. A piece of ground drawn twice, left out, or meeting
 // its neighbour out of step is a hole or a seam on the screen, and here it is a line of text instead.
 //
-//   cc -std=gnu17 -O2 -Wall -Wextra -Werror tests/host_test.c src/world.c src/wreck.c src/smoke.c -lm -o host_test && \
-//     ./host_test
+//   cc -std=gnu17 -O2 -Wall -Wextra -Werror tests/host_test.c src/world.c src/wreck.c src/smoke.c -lm -o host_test
+//   ./host_test
 
 #include <math.h>
 #include <stdio.h>

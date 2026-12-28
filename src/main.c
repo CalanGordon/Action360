@@ -11,6 +11,8 @@
 //
 // The controls. In the tank: the left stick drives and steers, the right one looks, the turret follows the look and
 // the right trigger fires the gun, at the cross on the screen; driving into a building breaks what the hull meets.
+// The left bumper throws six smoke shells in a fan ahead of the turret, which smoke for a third of a minute
+// (src/smoke.h); a burst and a falling wall raise smoke and dust of their own, and a building brought down burns.
 // Y leaves the tank for an eye that flies, and comes back: flying, the left stick moves (a click of it for speed),
 // the right one looks and the triggers rise and sink. The D-pad tunes the radii: left and right the near radius, up
 // and down the blend before it. X shows the land's levels in colours. Start hides the text. Back ends, as does the

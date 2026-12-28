@@ -168,7 +168,8 @@ What is here so far: phase two, a map to test on.
   `bake_city.c` makes the map from it, `bake_house.c` builds a house a bay at a time, `bake_tank.c` the tank,
   `bake_wreck.c` the shards a building leaves and the tank's shell, `bake_trial.c` runs the console's own rules
   of what breaks (`src/wreck.c`) on every building made and fails the build if one loses a piece untouched,
-  mostly falls from one small hit, or stays up with its footings gone,
+  mostly falls from one small hit, or stays up with its footings gone, `bake_smoke.c` works out the sixteen small
+  clouds smoke is drawn with, each a volume of smoke lit from six sides and looked at from the front,
   `bake_gltf.c` reads the models, `bake_mesh.c` makes each mesh's near and far forms (meshoptimizer, fetched by the
   build), `bake_light.c` works out what each vertex sees of the sky and draws the sun's picture for shadows,
   `bake_preview.c` draws the map to pictures. Anything slow to work out belongs there, not on the console, whose
@@ -207,7 +208,9 @@ What is here so far: phase two, a map to test on.
   things without their normals pictures or shine, so they show where things stand and how the light falls, not
   the console's picture. `preview_ground.jpg` is the cleaned photograph of the ground itself, and
   `preview_hit_*.jpg` a house and a larger building after `bake_trial.c` hit them as the gun does, wreckage
-  and insides drawn: look at these after any change to what breaks.
+  and insides drawn: look at these after any change to what breaks. `preview_smoke_*.jpg` are smoke run by the
+  console's own rules and drawn as its shaders draw it: the tank's smoke shells from behind the tank and from
+  high to one side, a burst, and a fire. Look at these after any change to smoke.
 - `src/world.c`, `src/world.h`: the land, 1,024 cells of 4 m each way, which pieces of it a frame draws at which
   level of detail, and the border: whether a place is inside it, and the clock that runs outside it. Plain C with
   no xsdk call, so `tests/host_test.c` runs it on GitHub's machine. The land is the ground: nothing lies over it.
@@ -227,19 +230,40 @@ What is here so far: phase two, a map to test on.
   own material.
 - `src/tank.c`: how the tank drives, where its parts are, its muzzle and its recoil. It still passes through what
   it breaks: nothing stops it.
+- `src/smoke.c`, `src/smoke.h`: smoke and dust. All of it is puffs, up to 1,536, each of which drifts with the
+  wind, grows, thins as it grows and goes: a shell's burst (a flash, dark smoke, dust of what it hit), the dust
+  of pieces that go, the tank's six smoke shells (`smoke_screen`), and a fire. `smoke_sprites` chooses what a
+  frame draws, the farthest first, by two rules that each go by a puff's distance from the eye alone. The two
+  radii: past the near radius every second puff goes and the one beside it grows to cover both, and three radii
+  out the same again. And thick smoke close by: each time a puff's size to the eye doubles, three in four go and
+  the fourth hides what the four did, because a puff costs the GPU its whole area on the screen and a cloud the
+  eye is in would otherwise cost dozens of screens (xsdk's `docs/HARDWARE.md` has the console's pixel rates).
+  Plain C with no xsdk call: `tests/host_test.c` runs it and the baker's previews draw with it.
+- `src/smoke_draw.c`, `src/shaders/smoke.*`: the puffs on the GPU. Each is a square facing the eye whose corners
+  the CPU writes each frame, into one of three blocks in turn (a block comes round only after the GPU is done
+  with it). The vertex shader works out how much of the sun's and the sky's light comes from each of the
+  cloud's six sides, and the pixel shader weighs the cloud's two pictures by it. It is the only thing drawn
+  with blending, after everything else, tested against depth and writing none. `MERGE_ANGLE` there is the
+  smoke's cost on the GPU, to be tuned on the console: the `run:` lines say how many puffs a frame drew and how
+  many screens they covered.
 - `src/main.c`: the controls, the text, the gun (the right trigger; a shell falls as it flies and bursts on the
-  first piece or ground in its way), the hull breaking what it drives into, the border's clock (ten seconds past
-  the border, counted on the screen,
-  then back to the start), and the checks: plain views read back at the start (frames 1 to 4 show flat colours for
-  a moment). The first learns which way round the console takes a face's front; the others fail on a hole in the
-  ground. Before the first frame a building is brought down on a second set of books (`check_collapse`), and the
+  first piece or ground in its way, within `WRECK_BLAST_REACH`), the smoke shells (the left bumper, every twelve
+  seconds), the hull breaking what it drives into, the dust of what goes and the fire of a building that comes
+  down whole, the border's clock (ten seconds past the border, counted on the screen, then back to the start),
+  and the checks: plain views read back at the start (frames 1 to 5 show flat colours for a moment). The first
+  learns which way round the console takes a face's front; the next three fail on a hole in the ground; the
+  fifth is one puff of smoke before the eye, which must show in the middle of the screen, lit, and nowhere
+  else. Before the first frame a building is brought down on a second set of books (`check_collapse`), and the
   frame rate is judged only on frames at the radii the app starts with. The `run:` lines say what a frame's
   arithmetic and its draws each cost.
 
-Still to come, in the order agreed with the user: smoke, fire and dust (a burst and a fall show none yet); grass
-and rubbish in the wind; sound. Known gaps in what breaks: the sun's baked shadow of a fallen building stays on
-the ground, wreckage falls through the floors under it and through standing walls, shards are plain broken slabs
-whatever broke, and trees and what stands past the border don't break.
+Still to come, in the order agreed with the user: fire that is flames and not only smoke lit from under, and
+fires burning on the map from the start; grass and rubbish in the wind; sound. Known gaps in smoke: a puff meets
+the ground and walls in a hard line (it is not yet softened by the depth behind it), smoke in a building's
+shadow is lit as if in the sun, it is drawn at the screen's full size (a smaller picture of it, laid over, would
+let clouds be finer close by), and it passes through walls. Known gaps in what breaks: the sun's baked shadow of
+a fallen building stays on the ground, wreckage falls through the floors under it and through standing walls,
+shards are plain broken slabs whatever broke, and trees and what stands past the border don't break.
 
 What this app adds to the template's build (`.github/workflows/build.yml`): glslang, built once from
 `xenosworks/glslang-xenon` and cached, for `xsdk_add_shaders`; the step "Test what runs anywhere"; the textures and
