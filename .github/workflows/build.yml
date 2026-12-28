@@ -191,11 +191,8 @@ jobs:
         run: |
           set -euo pipefail
           # The real place the map is made from, measured from the United States' public laser scan and
-          # photographs from the air (tools/map/survey.sh says how). PDAL reads the scan; it and GDAL are tools
-          # of this step alone, and no part of the app.
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends pdal gdal-bin
-          pdal --version | head -n 3
+          # photographs from the air (tools/map/survey.sh says how). PDAL reads the scan, from its makers' Docker
+          # image: a tool of this step alone, and no part of the app.
           tools/map/survey.sh tools/map/place.txt survey
 
       - name: Keep the survey in the cache

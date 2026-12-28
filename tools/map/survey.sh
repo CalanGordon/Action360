@@ -22,6 +22,9 @@ mkdir -p "$out"
 EPT=https://s3-us-west-2.amazonaws.com/usgs-lidar-public/NV_ClarkCo_2_B22/ept.json
 NAIP=https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer/exportImage
 AGENT=x360-homebrew-map-survey/1.0
+# PDAL, the program that reads the scan, as its makers publish it for Docker: a tool of this step alone, pinned to
+# one build of theirs (December 2026).
+PDAL=pdal/pdal:sha-e2328934
 
 lat=$(awk '$1 == "lat" { print $2 }' "$place")
 lon=$(awk '$1 == "lon" { print $2 }' "$place")
@@ -70,8 +73,8 @@ grid() {
 	{ "type": "filters.reprojection", "out_srs": "$LOCAL" },
 	{
 		"type": "writers.gdal",
-		"filename": "$out/$name.tif",
-		"gdaldriver": "GTiff",
+		"filename": "/survey/$name.bin",
+		"gdaldriver": "ENVI",
 		"data_type": "float32",
 		"nodata": -9999,
 		"output_type": "$kind",
@@ -85,9 +88,11 @@ grid() {
 ]
 JSON
 	echo "survey: $name, $count cells a side of $cell m"
-	pdal pipeline "$out/$name.json"
-	gdal_translate -q -of ENVI -ot Float32 "$out/$name.tif" "$out/$name.bin"
-	rm -f "$out/$name.tif" "$out/$name.json" "$out/$name.bin.aux.xml"
+	# It writes the grid as bare floats (GDAL's ENVI form: the numbers in one file, what they are in a .hdr beside it).
+	docker run --rm -v "$(cd "$out" && pwd):/survey" "$PDAL" pdal pipeline "/survey/$name.json"
+	sudo chown -R "$(id -u):$(id -g)" "$out"
+	cat "$out/$name.hdr" 2>/dev/null | head -n 12 || true
+	rm -f "$out/$name.json" "$out/$name.hdr" "$out/$name.bin.aux.xml"
 	local bytes
 	bytes=$(stat -c %s "$out/$name.bin")
 	if [ "$bytes" -ne $((count * count * 4)) ]; then
@@ -116,6 +121,9 @@ photo() {
 	echo "photo $name $reach $pixels" >> "$out/survey.txt"
 }
 
+docker pull -q "$PDAL"
+docker run --rm "$PDAL" pdal --version
+# Near: the ground a player can be on and a little round it, as fine as the scan goes. Far: what stands round
 # Near: the ground a player can be on and a little round it, as fine as the scan goes. Far: what stands round
 # about, a metre a cell. The ground alone, for the land, as far as the world reaches.
 grid top_near 512 0.5 all 0.3 2
