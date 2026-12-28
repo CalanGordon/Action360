@@ -146,6 +146,11 @@ static void shade_land(const Corner *at, float distance, float out[3])
 		out[k] = screen * screen * (SUNLIGHT[k] * sunned + SKYLIGHT[k] * sky_seen);
 	}
 	air(vec3_scale(look_from, -1.0f), distance, out);
+	// The last of the land before the world's edge goes into the air's colour.
+	float rim = fminf(fminf(x, WORLD_SIZE - x), fminf(z, WORLD_SIZE - z)) / WORLD_SIZE * 14.0f;
+	rim = rim < 0.0f ? 0.0f : rim > 1.0f ? 1.0f : rim;
+	for (uint32_t k = 0; k < 3; k++)
+		out[k] = haze[k] + (out[k] - haze[k]) * rim;
 }
 
 static void shade(const Corner *at, const Look *look, float distance, float out[3])

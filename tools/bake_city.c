@@ -39,6 +39,8 @@ static const float PHOTO[3] = { 0.62f, 0.62f, 0.62f };
 static float base;
 static float (*land_at)(float x, float z);
 static uint32_t roof_photo;
+// The same for a roof near the middle of the map: the finer photograph, as it was taken.
+static uint32_t roof_near;
 static uint32_t roof_plain;
 // Of the near square's metre cells: whether a building's outline holds it, and how high the highest thing in it
 // stands over the ground.
@@ -300,6 +302,156 @@ static void ground_build(const char *assets, PackHeader *header)
 			}
 		}
 	}
+	// The cars. The photograph has those that stood there that day, and the scan another day's, so the scan can't
+	// point them out. On the streets and where cars are parked, by OpenStreetMap, whatever stands out from the
+	// middle colour of the ground for some metres round it is a car, its shadow or paint, and takes that colour.
+	{
+		enum { METRE_LEVEL = 2, WINDOW = 4 };
+		uint8_t *const paved = need((size_t)CELLS * CELLS);
+		for (uint32_t w = 0; w < survey.way_count; w++) {
+			const Way *const way = &survey.ways[w];
+			char kind[32];
+			if (way->closed && way_is(way, "amenity", "parking")) {
+				for (float z = floorf(way->low[1]) + 0.5f; z < way->high[1]; z += 1.0f) {
+					for (float x = floorf(way->low[0]) + 0.5f; x < way->high[0]; x += 1.0f) {
+						const int32_t cell = cell_of(x, z);
+						if (cell >= 0 && way_holds(way, x, z))
+							paved[cell] = 1;
+					}
+				}
+				continue;
+			}
+			if (way->closed || !way_tag(way, "highway", kind, sizeof kind))
+				continue;
+			const float half = !strncmp(kind, "motorway", 8) || !strncmp(kind, "trunk", 5) || !strncmp(kind, "primary", 7) ? 8.0f :
+				!strncmp(kind, "secondary", 9) || !strncmp(kind, "tertiary", 8) ? 6.5f :
+				!strcmp(kind, "residential") || !strcmp(kind, "unclassified") ? 4.5f : !strcmp(kind, "service") ? 3.0f : 0.0f;
+			if (half <= 0.0f)
+				continue;
+			for (uint32_t p = 0; p + 1 < way->count; p++) {
+				const float *const a = survey.points[way->first + p];
+				const float *const b = survey.points[way->first + p + 1];
+				const float length = hypotf(b[0] - a[0], b[1] - a[1]);
+				for (float t = 0.0f; t <= length; t += 1.0f) {
+					const float x = a[0] + (b[0] - a[0]) * (length > 0.0f ? t / length : 0.0f);
+					const float z = a[1] + (b[1] - a[1]) * (length > 0.0f ? t / length : 0.0f);
+					for (float dz = -half; dz <= half; dz += 1.0f) {
+						for (float dx = -half; dx <= half; dx += 1.0f) {
+							const int32_t cell = dx * dx + dz * dz <= half * half ? cell_of(x + dx, z + dz) : -1;
+							if (cell >= 0)
+								paved[cell] = 1;
+						}
+					}
+				}
+			}
+		}
+		// The middle colour of the paved ground round each metre of it.
+		const Filled *const metre = levels[METRE_LEVEL];
+		float (*const back)[3] = need((size_t)CELLS * CELLS * sizeof back[0]);
+		size_t paved_count = 0;
+		#pragma omp parallel for schedule(dynamic, 16) reduction(+ : paved_count)
+		for (int32_t j = 0; j < CELLS; j++) {
+			for (int32_t i = 0; i < CELLS; i++) {
+				const size_t k = (size_t)j * CELLS + i;
+				memcpy(back[k], metre[k].rgb, sizeof back[k]);
+				if (!paved[k])
+					continue;
+				paved_count++;
+				float bright[(2 * WINDOW + 1) * (2 * WINDOW + 1)];
+				uint32_t from[(2 * WINDOW + 1) * (2 * WINDOW + 1)];
+				uint32_t count = 0;
+				for (int32_t dj = -WINDOW; dj <= WINDOW; dj++) {
+					for (int32_t di = -WINDOW; di <= WINDOW; di++) {
+						const int32_t pi = i + di, pj = j + dj;
+						if (pi < 0 || pj < 0 || pi >= CELLS || pj >= CELLS || !paved[(size_t)pj * CELLS + pi])
+							continue;
+						// Kept in order as they come.
+						const float value = brightness(metre[(size_t)pj * CELLS + pi].rgb);
+						uint32_t at = count++;
+						while (at > 0 && bright[at - 1] > value) {
+							bright[at] = bright[at - 1];
+							from[at] = from[at - 1];
+							at--;
+						}
+						bright[at] = value;
+						from[at] = (uint32_t)((size_t)pj * CELLS + pi);
+					}
+				}
+				memcpy(back[k], metre[from[count / 2]].rgb, sizeof back[k]);
+			}
+		}
+		// How far each texel of the photograph stands out from that, and so how much of it goes.
+		float *const goes = need((size_t)NEAR_SIDE * NEAR_SIDE * sizeof goes[0]);
+		const int32_t per = NEAR_SIDE / CELLS;
+		#pragma omp parallel for schedule(static)
+		for (int32_t j = 0; j < NEAR_SIDE; j++) {
+			for (int32_t i = 0; i < NEAR_SIDE; i++) {
+				const size_t cell = (size_t)(j / per) * CELLS + (size_t)(i / per);
+				if (!paved[cell])
+					continue;
+				const float *const rgb = levels[0][(size_t)j * NEAR_SIDE + i].rgb;
+				float apart = 0.0f;
+				for (uint32_t c = 0; c < 3; c++)
+					apart = fmaxf(apart, fabsf(rgb[c] - back[cell][c]));
+				goes[(size_t)j * NEAR_SIDE + i] = smooth(0.04f, 0.075f, apart);
+			}
+		}
+		size_t gone = 0;
+		#pragma omp parallel for schedule(static) reduction(+ : gone)
+		for (int32_t j = 0; j < NEAR_SIDE; j++) {
+			for (int32_t i = 0; i < NEAR_SIDE; i++) {
+				// A car's edge is soft in the photograph, so what goes is widened by half a metre.
+				float most = 0.0f;
+				for (int32_t dj = -2; dj <= 2; dj++) {
+					for (int32_t di = -2; di <= 2; di++) {
+						const int32_t pi = i + di, pj = j + dj;
+						if (pi >= 0 && pj >= 0 && pi < NEAR_SIDE && pj < NEAR_SIDE)
+							most = fmaxf(most, goes[(size_t)pj * NEAR_SIDE + pi]);
+					}
+				}
+				if (most <= 0.0f)
+					continue;
+				// The ground's colour there, between the four metres round the texel.
+				const float u = ((float)i + 0.5f) / (float)per - 0.5f, v = ((float)j + 0.5f) / (float)per - 0.5f;
+				const int32_t i0 = (int32_t)floorf(u), j0 = (int32_t)floorf(v);
+				const float tu = u - (float)i0, tv = v - (float)j0;
+				float ground[3] = { 0.0f, 0.0f, 0.0f };
+				for (uint32_t q = 0; q < 4; q++) {
+					int32_t pi = i0 + (int32_t)(q % 2), pj = j0 + (int32_t)(q / 2);
+					pi = pi < 0 ? 0 : pi >= CELLS ? CELLS - 1 : pi;
+					pj = pj < 0 ? 0 : pj >= CELLS ? CELLS - 1 : pj;
+					const float weight = (q % 2 ? tu : 1.0f - tu) * (q / 2 ? tv : 1.0f - tv);
+					for (uint32_t c = 0; c < 3; c++)
+						ground[c] += back[(size_t)pj * CELLS + pi][c] * weight;
+				}
+				float *const rgb = levels[0][(size_t)j * NEAR_SIDE + i].rgb;
+				for (uint32_t c = 0; c < 3; c++)
+					rgb[c] += (ground[c] - rgb[c]) * most;
+				gone += most > 0.5f;
+			}
+		}
+		printf("bake: %.0f%% of the near photograph is street or car park, and %.1f%% of it stood out as cars and is "
+			"painted over\n", 100.0 * (double)paved_count / (double)((size_t)CELLS * CELLS),
+			100.0 * (double)gone / (double)((size_t)NEAR_SIDE * NEAR_SIDE));
+		free(goes);
+		free(back);
+		free(paved);
+		// The coarser levels again, from the photograph as it now is.
+		for (uint32_t l = 1; l <= METRE_LEVEL; l++) {
+			const int32_t side = NEAR_SIDE >> l;
+			#pragma omp parallel for schedule(static)
+			for (int32_t j = 0; j < side; j++) {
+				for (int32_t i = 0; i < side; i++) {
+					Filled *const at = &levels[l][(size_t)j * side + i];
+					for (uint32_t c = 0; c < 3; c++) {
+						at->rgb[c] = 0.0f;
+						for (uint32_t q = 0; q < 4; q++)
+							at->rgb[c] += levels[l - 1][(size_t)(j * 2 + q / 2) * (side * 2) + i * 2 + q % 2].rgb[c] * 0.25f;
+					}
+				}
+			}
+		}
+	}
 	Picture near = picture_new(NEAR_SIDE, NEAR_SIDE);
 	for (size_t i = 0; i < (size_t)NEAR_SIDE * NEAR_SIDE; i++) {
 		for (uint32_t c = 0; c < 3; c++)
@@ -425,6 +577,21 @@ static void ground_build(const char *assets, PackHeader *header)
 	header->ground_near_side = 2.0f * NEAR_REACH;
 	header->ground_grain_metres = 3.0f;
 	roof_photo = material_add("roof_photo", header->ground_far, PACK_NONE, PACK_FLAT, 0.03f, 8.0f, 0.0f, 1.0f);
+	// The finer photograph as it was taken, for the roofs it shows: half a metre a texel, which is all it holds.
+	Picture roofs = picture_new(2048, 2048);
+	#pragma omp parallel for schedule(static)
+	for (int32_t j = 0; j < 2048; j++) {
+		for (int32_t i = 0; i < 2048; i++) {
+			const float x = first + ((float)i + 0.5f) * (2.0f * NEAR_REACH / 2048.0f);
+			const float z = first + ((float)j + 0.5f) * (2.0f * NEAR_REACH / 2048.0f);
+			float rgba[4];
+			picture_sample(&survey.photo_near, 0.5f + (x - MIDDLE) / photo_span, 0.5f + (z - MIDDLE) / photo_span, rgba);
+			for (uint32_t c = 0; c < 3; c++)
+				roofs.rgba[((size_t)j * 2048 + i) * 4 + c] = (uint8_t)(clamp01(rgba[c]) * 255.0f + 0.5f);
+			roofs.rgba[((size_t)j * 2048 + i) * 4 + 3] = 255;
+		}
+	}
+	roof_near = material_add("roof_near", texture_add(roofs, PACK_DXT1), PACK_NONE, PACK_FLAT, 0.03f, 8.0f, 0.0f, 1.0f);
 }
 
 // The sky
@@ -462,7 +629,7 @@ static float hills_at(float x, float z)
 // The mountains round the valley, painted into the sky's picture as they stand from the map's middle: the real land,
 // from the survey's heights, lit by the game's sun and paled by the air between, the more the further off. They are
 // kilometres away and the map a few hundred metres across, so they look the same from anywhere on it.
-static void mountains_paint(Picture *sky, float under)
+static void mountains_paint(Picture *sky, float under, const float horizon[3])
 {
 	if (!survey.hills_near.values && !survey.hills_far.values) {
 		printf("bake: the survey has no heights of the land far round, so the sky has no mountains\n");
@@ -523,6 +690,9 @@ static void mountains_paint(Picture *sky, float under)
 				const float light = ground * (SUN_LIGHT[c] * lit + SKY_LIGHT[c] * (0.55f + 0.45f * normal.y));
 				const float seen = air[c] + (light - air[c]) * thin;
 				colour[c] = sqrtf(seen * 0.9775f / (1.0f + seen * 0.85f));
+				// At the horizon and under it the land is the colour the far ground goes into, so the map's own edge
+				// has nothing to stand against.
+				colour[c] += (horizon[c] - colour[c]) * (1.0f - smooth(0.0f, 0.007f, angle));
 			}
 			// The rows between what was already covered and this place's own height in the sky.
 			const float from = ROW_OF(angle), to = ROW_OF(filled);
@@ -624,7 +794,7 @@ static void sky_build(const char *assets, PackHeader *header)
 	printf("bake: the sky at the horizon is %.2f, %.2f, %.2f\n", (double)header->sky_horizon[0],
 		(double)header->sky_horizon[1], (double)header->sky_horizon[2]);
 	picture_free(&whole);
-	mountains_paint(&sky, under);
+	mountains_paint(&sky, under, header->sky_horizon);
 	header->sky = texture_add(sky, PACK_DXT1);
 	header->sky_under = under;
 	// The desert's air is clear: what stands at the far edge of the map is still half there.
@@ -763,13 +933,14 @@ static const float BRICK[3] = { 0.62f, 0.30f, 0.24f };
 static const float DECK[3] = { 0.70f, 0.69f, 0.66f };
 
 // A roof's corner: its picture is the photograph from the air, laid from straight above.
-static uint32_t roof_corner(Part *part, Vec3 at, Vec3 normal)
+static uint32_t roof_corner(Part *part, Vec3 at, Vec3 normal, bool near)
 {
 	const Vertex vertex = {
 		.p = { at.x, at.y, at.z },
 		.n = { normal.x, normal.y, normal.z },
 		.t = { 1.0f, 0.0f, 0.0f, 1.0f },
-		.uv = { at.x / WORLD_SIZE, at.z / WORLD_SIZE },
+		.uv = { near ? (at.x - (MIDDLE - NEAR_REACH)) / (2.0f * NEAR_REACH) : at.x / WORLD_SIZE,
+			near ? (at.z - (MIDDLE - NEAR_REACH)) / (2.0f * NEAR_REACH) : at.z / WORLD_SIZE },
 		.marks = { 255, 0, 0, 0 },
 	};
 	return part_vertex(part, &vertex);
@@ -789,9 +960,10 @@ static void roof_triangle(Mesh *mesh, uint32_t material, const float tint[3], Ve
 	}
 	normal = vec3_normalize(normal);
 	Part *const part = mesh_part(mesh, material, tint);
-	const uint32_t ia = roof_corner(part, a, normal);
-	const uint32_t ib = roof_corner(part, b, normal);
-	const uint32_t ic = roof_corner(part, c, normal);
+	const bool near = material == roof_near;
+	const uint32_t ia = roof_corner(part, a, normal, near);
+	const uint32_t ib = roof_corner(part, b, normal, near);
+	const uint32_t ic = roof_corner(part, c, normal, near);
 	part_triangle(part, ia, ib, ic);
 }
 
@@ -931,7 +1103,7 @@ static uint32_t walls_kind;
 // How many cells of a building one bay of its rooms takes.
 static uint32_t walls_period = 3;
 static const float DOOR[3] = { 0.42f, 0.36f, 0.30f };
-static const float DARK[3] = { 0.20f, 0.20f, 0.21f };
+static const float DARK[3] = { 0.30f, 0.30f, 0.32f };
 
 // An outer wall of rooms: a darker course at its foot, and in every bay a window on each storey, with a door on the
 // ground in every other bay. bay is which cell of the building's own this piece of wall belongs to.
@@ -984,14 +1156,14 @@ static void wall_decks(Mesh *mesh, Vec3 a, Vec3 b, float foot_a, float foot_b, f
 	const SetMaterials *const m = &set_materials;
 	const float ground = (foot_a + foot_b) * 0.5f + 1.0f;
 	const float head = fminf(head_a, head_b);
-	wall_quad(mesh, m->concrete, DECK, a, b, foot_a, foot_b, ground + 1.1f, ground + 1.1f, outward);
+	wall_quad(mesh, m->stucco, DECK, a, b, foot_a, foot_b, ground + 1.1f, ground + 1.1f, outward);
 	float low = ground + 1.1f;
 	for (float deck = ground + 3.2f; deck + 1.1f <= head + 0.2f; deck += 3.2f) {
-		wall_quad(mesh, m->asphalt, DARK, a, b, low, low, deck - 0.5f, deck - 0.5f, outward);
+		wall_quad(mesh, m->stucco, DARK, a, b, low, low, deck - 0.5f, deck - 0.5f, outward);
 		low = fminf(deck + 1.1f, head);
-		wall_quad(mesh, m->concrete, DECK, a, b, deck - 0.5f, deck - 0.5f, low, low, outward);
+		wall_quad(mesh, m->stucco, DECK, a, b, deck - 0.5f, deck - 0.5f, low, low, outward);
 	}
-	wall_quad(mesh, m->concrete, DECK, a, b, low, low, head_a, head_b, outward);
+	wall_quad(mesh, m->stucco, DECK, a, b, low, low, head_a, head_b, outward);
 }
 
 // An outer wall of a hall, which has few windows: a darker course at its foot, a pier every few bays, glass doors
@@ -1377,6 +1549,52 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 		}
 		free(ring);
 	}
+	// The cells say where the building's edge is to within one of themselves; the scan says it finer. Each corner on
+	// the edge that no outline placed goes out or in along the way from the building's cells round it to the open
+	// ones, to the last place the scan still finds the building standing.
+	if (!into) {
+		for (uint32_t j = 0; j < cv; j++) {
+			for (uint32_t i = 0; i < cu; i++) {
+				const size_t q = (size_t)j * cu + i;
+				if (on_edge[q] != 1)
+					continue;
+				float in_u = 0.0f, in_v = 0.0f, out_u = 0.0f, out_v = 0.0f, roof = 0.0f;
+				uint32_t ins = 0, outs = 0;
+				for (uint32_t n = 0; n < 4; n++) {
+					const int32_t pi = (int32_t)i - 1 + (int32_t)(n % 2), pj = (int32_t)j - 1 + (int32_t)(n / 2);
+					const bool held = pi >= 0 && pj >= 0 && pi < (int32_t)nu && pj < (int32_t)nv && in[(size_t)pj * nu + pi];
+					if (held) {
+						in_u += (float)pi;
+						in_v += (float)pj;
+						roof = fmaxf(roof, high[(size_t)pj * nu + pi]);
+						ins++;
+					} else {
+						out_u += (float)pi;
+						out_v += (float)pj;
+						outs++;
+					}
+				}
+				if (!ins || !outs)
+					continue;
+				float du = out_u / (float)outs - in_u / (float)ins, dv = out_v / (float)outs - in_v / (float)ins;
+				const float length = hypotf(du, dv);
+				if (length < 0.01f)
+					continue;
+				du /= length;
+				dv /= length;
+				const float standing = fmaxf(2.0f, roof * 0.5f);
+				for (float t = 0.6f * c; t >= -0.6f * c; t -= 0.1f) {
+					float x, z;
+					lot_world(lot, corner[q][0] + du * t, corner[q][1] + dv * t, &x, &z);
+					if (survey_top(x, z) >= standing) {
+						corner[q][0] += du * (t + 0.05f);
+						corner[q][1] += dv * (t + 0.05f);
+						break;
+					}
+				}
+			}
+		}
+	}
 	// An edge that runs askew to the cells comes out as steps. Where an edge turns and turns again at the next
 	// corner, each corner goes a quarter of the way to its two neighbours along the edge, which lays a run of steps
 	// out straight; a true corner, with a straight run on both sides, stays where it is.
@@ -1411,10 +1629,13 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 		float (*const moved)[2] = need(corners * sizeof moved[0]);
 		memcpy(moved, corner, corners * sizeof moved[0]);
 		for (size_t q = 0; q < corners; q++) {
-			if (turns[q] != 2 || on_edge[q] == 2)
+			if (!turns[q] || on_edge[q] == 2)
 				continue;
 			const int32_t p = links[q][0], n = links[q][1];
-			if (p < 0 || n < 0 || p >= (int32_t)corners || n >= (int32_t)corners || (turns[p] != 2 && turns[n] != 2))
+			if (p < 0 || n < 0 || p >= (int32_t)corners || n >= (int32_t)corners)
+				continue;
+			// A corner on a straight run only evens out what the scan moved; one at a turn moves if the next turns too.
+			if (turns[q] == 1 ? into != NULL || !turns[p] || !turns[n] : turns[p] != 2 && turns[n] != 2)
 				continue;
 			moved[q][0] = (corner[p][0] + 2.0f * corner[q][0] + corner[n][0]) * 0.25f;
 			moved[q][1] = (corner[p][1] + 2.0f * corner[q][1] + corner[n][1]) * 0.25f;
@@ -1467,7 +1688,7 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 				at[q] = vec3(x, ground[q] + sum / count, z);
 			}
 			const bool plain_roof = high[k] > 20.0f;
-			const uint32_t roof = plain_roof ? roof_plain : roof_photo;
+			const uint32_t roof = plain_roof ? roof_plain : into ? roof_photo : roof_near;
 			const float *const roof_tint = plain_roof ? DECK : PHOTO;
 			roof_triangle(mesh, roof, roof_tint, at[0], at[1], at[2]);
 			roof_triangle(mesh, roof, roof_tint, at[0], at[2], at[3]);
@@ -1870,7 +2091,7 @@ static void buildings_build(void)
 		}
 	}
 	uint32_t *const stack = need((size_t)TOWN * TOWN * sizeof stack[0]);
-	uint32_t labels = 0, scanned = 0;
+	uint32_t labels = 0, scanned = 0, rough_left = 0;
 	for (size_t seed = 0; seed < (size_t)TOWN * TOWN; seed++) {
 		if (!stands[seed])
 			continue;
@@ -1898,6 +2119,31 @@ static void buildings_build(void)
 			for (uint32_t n = 0; n < count; n++)
 				town[stack[n]] = 0;
 			continue;
+		}
+		// A clump of bare trees or palms stands as high as a building, but its top is rough where a roof's is even:
+		// how far each cell's height is from its four neighbours' average tells them apart. A thing with no cell
+		// that has all four is a wall or a fence.
+		{
+			double rough = 0.0;
+			uint32_t rough_count = 0;
+			const uint32_t stride = count / 2000 + 1;
+			for (uint32_t n = 0; n < count; n += stride) {
+				const uint32_t k = stack[n];
+				const uint32_t i = k % TOWN, j = k / TOWN;
+				if (i == 0 || j == 0 || i + 1 >= TOWN || j + 1 >= TOWN || town[k - 1] != label || town[k + 1] != label ||
+					town[k - TOWN] != label || town[k + TOWN] != label)
+					continue;
+				const float x = first + (float)i + 0.5f, z = first + (float)j + 0.5f;
+				rough += fabs((double)survey_top(x, z) - 0.25 * ((double)survey_top(x - 1.0f, z) + survey_top(x + 1.0f, z) +
+					survey_top(x, z - 1.0f) + survey_top(x, z + 1.0f)));
+				rough_count++;
+			}
+			if (!rough_count || rough / (double)rough_count > 0.45) {
+				for (uint32_t n = 0; n < count; n++)
+					town[stack[n]] = 0;
+				rough_left++;
+				continue;
+			}
 		}
 		Lot lot = { .way = NULL, .label = label, .id = (int64_t)label, .area = (float)count };
 		double sum_x = 0.0, sum_z = 0.0, c4 = 0.0, s4 = 0.0;
@@ -1987,6 +2233,8 @@ static void buildings_build(void)
 			tile_count++;
 		}
 	}
+	printf("bake: %u things the scan found stand as high as a building but are too rough or too thin to be one, and are "
+		"left out\n", (unsigned)rough_left);
 	printf("bake: %u buildings have OpenStreetMap's outline and %u more the scan alone found; %u are built in full and "
 		"%u are houses of %u kinds, inside the border; %u plain ones stand round it in %u tiles; the tallest (%lld) "
 		"stands %.1f m\n", (unsigned)outlined, (unsigned)scanned, (unsigned)count_full, (unsigned)count_houses,

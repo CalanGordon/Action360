@@ -135,6 +135,10 @@ void main()
 	float toward4 = toward2 * toward2;
 	vec3 air = pc.haze.rgb + pc.glow.rgb * (toward4 * toward4);
 	shade = mix(shade, air, 1.0 - exp(-away * pc.sun.w));
+	// The land ends at the world's edge: over the last of it, it goes into the air's colour, as the sky does under
+	// the horizon.
+	vec2 rim_margin = min(place, vec2(1.0) - place);
+	shade = mix(air, shade, clamp(min(rim_margin.x, rim_margin.y) * 14.0, 0.0, 1.0));
 	shade = sqrt(shade * 0.9775 / (1.0 + shade * 0.85));
 
 	// The view that shows the levels: each piece in its level's colour, lighter where its corners are part slid,
