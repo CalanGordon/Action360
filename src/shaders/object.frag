@@ -90,8 +90,10 @@ void main()
 	vec3 normal = normalize(flat_normal + along * tilt.x + up * tilt.y);
 
 	// The sun's picture, its four nearest texels each asked whether this place is before them.
-	// Lifted off its surface first, further where the sun skims it, so no face shades itself.
-	vec3 lifted = v_world + flat_normal * (pc.skylight.w * (3.0 - 2.0 * max(dot(flat_normal, pc.sun.xyz), 0.0)));
+	// Lifted off its surface first so that no face shades itself: ten times further where the sun skims it, most
+	// of a metre, as a texel of the picture is half a metre and a skimmed wall crosses many depths within one.
+	float sun_facing = max(dot(flat_normal, pc.sun.xyz), 0.0);
+	vec3 lifted = v_world + flat_normal * (pc.skylight.w * (1.0 + 9.0 * sqrt(max(1.0 - sun_facing * sun_facing, 0.0))));
 	vec3 in_sun = vec3(dot(pc.sun_u.xyz, lifted) + pc.sun_u.w, dot(pc.sun_v.xyz, lifted) + pc.sun_v.w,
 		dot(pc.sun_d.xyz, lifted) + pc.sun_d.w);
 	vec2 size = vec2(pc.haze.w, pc.glow.w);

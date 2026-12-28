@@ -168,7 +168,8 @@ static void shade(const Corner *at, const Look *look, float distance, float out[
 		normal = vec3_scale(normal, -1.0f);
 	// Lifted off its surface first, further where the sun skims it, as src/shaders/object.frag does.
 	const float facing = vec3_dot(normal, sun);
-	const float lift = pack->shadow_lift * (3.0f - 2.0f * (facing > 0.0f ? facing : 0.0f));
+	const float skim = facing > 0.0f ? sqrtf(fmaxf(1.0f - facing * facing, 0.0f)) : 1.0f;
+	const float lift = pack->shadow_lift * (1.0f + 9.0f * skim);
 	const float lit = light_sun(pack, sun_picture, vec3_add(place, vec3_scale(normal, lift)));
 	const float sunned = (facing > 0.0f ? facing : 0.0f) * lit;
 	const float skyed = at->sky * (0.6f + 0.4f * normal.y);

@@ -166,7 +166,9 @@ What is here so far: phase two, a map to test on.
   the scan.
 - **The baker**, `tools/bake*.c`, runs **on GitHub's machine during the build**: `bake_survey.c` reads the survey,
   `bake_city.c` makes the map from it, `bake_house.c` builds a house a bay at a time, `bake_tank.c` the tank,
-  `bake_wreck.c` the shards a building leaves and the tank's shell,
+  `bake_wreck.c` the shards a building leaves and the tank's shell, `bake_trial.c` runs the console's own rules
+  of what breaks (`src/wreck.c`) on every building made and fails the build if one loses a piece untouched,
+  mostly falls from one small hit, or stays up with its footings gone,
   `bake_gltf.c` reads the models, `bake_mesh.c` makes each mesh's near and far forms (meshoptimizer, fetched by the
   build), `bake_light.c` works out what each vertex sees of the sky and draws the sun's picture for shadows,
   `bake_preview.c` draws the map to pictures. Anything slow to work out belongs there, not on the console, whose
@@ -203,7 +205,9 @@ What is here so far: phase two, a map to test on.
   map, on the release even when the app's build then fails; `mac/previews.sh` fetches them into `previews/`. Look
   at them after any change to the map. They draw the land, the sky and the haze as the console's shaders do, but
   things without their normals pictures or shine, so they show where things stand and how the light falls, not
-  the console's picture. `preview_ground.jpg` is the cleaned photograph of the ground itself.
+  the console's picture. `preview_ground.jpg` is the cleaned photograph of the ground itself, and
+  `preview_hit_*.jpg` a house and a larger building after `bake_trial.c` hit them as the gun does, wreckage
+  and insides drawn: look at these after any change to what breaks.
 - `src/world.c`, `src/world.h`: the land, 1,024 cells of 4 m each way, which pieces of it a frame draws at which
   level of detail, and the border: whether a place is inside it, and the clock that runs outside it. Plain C with
   no xsdk call, so `tests/host_test.c` runs it on GitHub's machine. The land is the ground: nothing lies over it.
