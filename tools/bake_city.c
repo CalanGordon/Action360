@@ -432,6 +432,133 @@ static void ground_build(const char *assets, PackHeader *header)
 // The game's sun, which the sky's own decides: how high it stands is the photograph's of the sky, and the way to it is
 // the south-east's of a morning.
 static Vec3 sun;
+// What a cell of the survey's grids holds where it has nothing (tools/bake_survey.c).
+static const float NOTHING = -9999.0f;
+
+// The land far round, metres over the sea, between its cells; NOTHING where the survey has none.
+static float hills_smooth(const Grid *grid, float x, float z)
+{
+	if (!grid->values)
+		return NOTHING;
+	const float u = (x - grid->first) / grid->cell - 0.5f;
+	const float v = (z - grid->first) / grid->cell - 0.5f;
+	if (u < 0.0f || v < 0.0f || u >= (float)(grid->side - 1) || v >= (float)(grid->side - 1))
+		return NOTHING;
+	const uint32_t i = (uint32_t)u, j = (uint32_t)v;
+	const float *const at = grid->values + (size_t)j * grid->side + i;
+	const float a = at[0], b = at[1], c = at[grid->side], d = at[grid->side + 1];
+	if (a == NOTHING || b == NOTHING || c == NOTHING || d == NOTHING)
+		return NOTHING;
+	const float tu = u - (float)i, tv = v - (float)j;
+	return (a + (b - a) * tu) * (1.0f - tv) + (c + (d - c) * tu) * tv;
+}
+
+static float hills_at(float x, float z)
+{
+	const float near = hills_smooth(&survey.hills_near, x, z);
+	return near != NOTHING ? near : hills_smooth(&survey.hills_far, x, z);
+}
+
+// The mountains round the valley, painted into the sky's picture as they stand from the map's middle: the real land,
+// from the survey's heights, lit by the game's sun and paled by the air between, the more the further off. They are
+// kilometres away and the map a few hundred metres across, so they look the same from anywhere on it.
+static void mountains_paint(Picture *sky, float under)
+{
+	if (!survey.hills_near.values && !survey.hills_far.values) {
+		printf("bake: the survey has no heights of the land far round, so the sky has no mountains\n");
+		return;
+	}
+	static const float SUN_LIGHT[3] = { 3.0f, 2.75f, 2.4f };
+	static const float SKY_LIGHT[3] = { 0.50f, 0.63f, 0.86f };
+	// Ground as the desert has it, as light: its fans of gravel, its bare rock, and the dark of trees high up.
+	static const float FAN[3] = { 0.33f, 0.27f, 0.21f };
+	static const float ROCK[3] = { 0.22f, 0.17f, 0.13f };
+	static const float WOODS[3] = { 0.09f, 0.11f, 0.08f };
+	// How far the air lets a colour through before it has lost all but a third of itself, metres.
+	const float clear = 42000.0f;
+	const float first = 1500.0f, last = 78000.0f;
+	const float eye = survey_ground(MIDDLE, MIDDLE) + 2.0f;
+	const float rows = (float)sky->height;
+	// The row of the sky's picture an angle up from level falls in, as a number between rows.
+	#define ROW_OF(angle) ((1.0f - (angle) / (PI / 2.0f)) / (1.0f + under) * rows)
+	float highest = -1.0f, highest_turn = 0.0f;
+	#pragma omp parallel for schedule(dynamic, 16)
+	for (int32_t i = 0; i < (int32_t)sky->width; i++) {
+		const float turn = ((float)i + 0.5f) / (float)sky->width * 2.0f * PI;
+		const float dx = sinf(turn), dz = -cosf(turn);
+		// The air's own colour this way, as light: the sky a little over the skyline.
+		float air[3];
+		const uint8_t *const over = sky->rgba + ((size_t)ROW_OF(7.0f * PI / 180.0f) * sky->width + (size_t)i) * 4;
+		for (uint32_t c = 0; c < 3; c++) {
+			const float shown = fminf((float)over[c] / 255.0f, 0.97f);
+			air[c] = shown * shown / (0.9775f - 0.85f * shown * shown);
+		}
+		float *const covered = need((size_t)sky->height * sizeof(float));
+		float (*const sum)[3] = need((size_t)sky->height * sizeof sum[0]);
+		float filled = -under * (PI / 2.0f);
+		float top = -1.0f;
+		for (float d = first; d < last; d += fmaxf(12.0f, d * 0.004f)) {
+			const float x = MIDDLE + dx * d, z = MIDDLE + dz * d;
+			const float h = hills_at(x, z);
+			if (h == NOTHING)
+				continue;
+			// The world is round: what is far stands lower, less a little that the air bends light back by.
+			const float angle = atan2f(h - d * d / (2.0f * 6371000.0f) * 0.87f - eye, d);
+			if (angle <= filled)
+				continue;
+			const float e = d < 16000.0f ? 30.0f : 110.0f;
+			const float east = hills_at(x + e, z), west = hills_at(x - e, z);
+			const float south = hills_at(x, z + e), north = hills_at(x, z - e);
+			Vec3 normal = vec3(0.0f, 1.0f, 0.0f);
+			if (east != NOTHING && west != NOTHING && south != NOTHING && north != NOTHING)
+				normal = vec3_normalize(vec3(-(east - west) / (2.0f * e), 1.0f, -(south - north) / (2.0f * e)));
+			const float lit = fmaxf(vec3_dot(normal, sun), 0.0f);
+			const float steep = smooth(0.03f, 0.30f, 1.0f - normal.y);
+			const float woods = smooth(2000.0f, 2700.0f, h) * 0.8f;
+			const float thin = expf(-d / clear);
+			float colour[3];
+			for (uint32_t c = 0; c < 3; c++) {
+				float ground = FAN[c] + (ROCK[c] - FAN[c]) * steep;
+				ground += (WOODS[c] - ground) * woods;
+				const float light = ground * (SUN_LIGHT[c] * lit + SKY_LIGHT[c] * (0.55f + 0.45f * normal.y));
+				const float seen = air[c] + (light - air[c]) * thin;
+				colour[c] = sqrtf(seen * 0.9775f / (1.0f + seen * 0.85f));
+			}
+			// The rows between what was already covered and this place's own height in the sky.
+			const float from = ROW_OF(angle), to = ROW_OF(filled);
+			for (int32_t j = (int32_t)floorf(from); j <= (int32_t)floorf(to) && j < (int32_t)sky->height; j++) {
+				if (j < 0)
+					continue;
+				const float share = fminf(to, (float)j + 1.0f) - fmaxf(from, (float)j);
+				if (share <= 0.0f)
+					continue;
+				covered[j] += share;
+				for (uint32_t c = 0; c < 3; c++)
+					sum[j][c] += colour[c] * share;
+			}
+			filled = angle;
+			top = d >= 2500.0f ? angle : top;
+		}
+		for (uint32_t j = 0; j < sky->height; j++) {
+			if (covered[j] <= 0.0f)
+				continue;
+			const float share = fminf(covered[j], 1.0f);
+			uint8_t *const out = sky->rgba + ((size_t)j * sky->width + (size_t)i) * 4;
+			for (uint32_t c = 0; c < 3; c++)
+				out[c] = (uint8_t)(clamp01((float)out[c] / 255.0f * (1.0f - share) + sum[j][c] / covered[j] * share) * 255.0f + 0.5f);
+		}
+		free(covered);
+		free(sum);
+		#pragma omp critical
+		if (top > highest) {
+			highest = top;
+			highest_turn = turn;
+		}
+	}
+	#undef ROW_OF
+	printf("bake: the mountains stand highest on the skyline %.1f degrees up, %.0f degrees round from north\n",
+		(double)(highest * 180.0f / PI), (double)(highest_turn * 180.0f / PI));
+}
 
 static void sky_build(const char *assets, PackHeader *header)
 {
@@ -497,6 +624,7 @@ static void sky_build(const char *assets, PackHeader *header)
 	printf("bake: the sky at the horizon is %.2f, %.2f, %.2f\n", (double)header->sky_horizon[0],
 		(double)header->sky_horizon[1], (double)header->sky_horizon[2]);
 	picture_free(&whole);
+	mountains_paint(&sky, under);
 	header->sky = texture_add(sky, PACK_DXT1);
 	header->sky_under = under;
 }

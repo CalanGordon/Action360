@@ -322,6 +322,29 @@ bool way_holds(const Way *way, float x, float z)
 	return inside;
 }
 
+// A photograph the survey fetched in tiles (name_column_row.jpg, 0_0 the north-west one), put together.
+static Picture photo_load(const char *folder, const char *name, uint32_t tiles)
+{
+	char path[512];
+	Picture whole = { 0 };
+	for (uint32_t j = 0; j < tiles; j++) {
+		for (uint32_t i = 0; i < tiles; i++) {
+			snprintf(path, sizeof path, "%s/%s_%u_%u.jpg", folder, name, (unsigned)i, (unsigned)j);
+			Picture tile = picture_load(path);
+			if (!whole.rgba)
+				whole = picture_new(tile.width * tiles, tile.height * tiles);
+			if (tile.width * tiles != whole.width || tile.height * tiles != whole.height)
+				fail("%s is %ux%u, not the size of the other tiles of %s", path, (unsigned)tile.width, (unsigned)tile.height,
+					name);
+			for (uint32_t y = 0; y < tile.height; y++)
+				memcpy(whole.rgba + ((size_t)(j * tile.height + y) * whole.width + i * tile.width) * 4,
+					tile.rgba + (size_t)y * tile.width * 4, (size_t)tile.width * 4);
+			picture_free(&tile);
+		}
+	}
+	return whole;
+}
+
 void survey_load(const char *folder, const char *osm, const char *border)
 {
 	char path[512], line[256];
@@ -341,17 +364,17 @@ void survey_load(const char *folder, const char *osm, const char *border)
 			survey.lon_metres = b;
 		} else if (sscanf(line, "grid %63s %lf %lf %lf", name, &a, &b, &c) == 4) {
 			Grid *const grid = !strcmp(name, "top_near") ? &survey.top_near : !strcmp(name, "top_far") ? &survey.top_far :
-				!strcmp(name, "ground") ? &survey.ground : NULL;
+				!strcmp(name, "ground") ? &survey.ground : !strcmp(name, "hills_near") ? &survey.hills_near :
+				!strcmp(name, "hills_far") ? &survey.hills_far : NULL;
 			if (grid)
 				*grid = grid_load(folder, name, (float)a, (float)b, (uint32_t)c);
-		} else if (sscanf(line, "photo %63s %lf %lf", name, &a, &b) == 3) {
+		} else if (sscanf(line, "photo %63s %lf %lf %lf", name, &a, &b, &c) == 4) {
 			Picture *const picture = !strcmp(name, "photo_near") ? &survey.photo_near :
 				!strcmp(name, "plants_near") ? &survey.plants_near : !strcmp(name, "photo_far") ? &survey.photo_far :
 				!strcmp(name, "plants_far") ? &survey.plants_far : NULL;
 			if (!picture)
 				continue;
-			snprintf(path, sizeof path, "%s/%s.jpg", folder, name);
-			*picture = picture_load(path);
+			*picture = photo_load(folder, name, (uint32_t)c);
 			if (!strcmp(name, "photo_near"))
 				survey.photo_near_reach = (float)a;
 		}

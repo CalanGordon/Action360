@@ -189,6 +189,7 @@ jobs:
           restore-keys: survey-
 
       - name: Survey the place from the air
+        id: surveyed
         if: steps.survey.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
@@ -203,6 +204,15 @@ jobs:
         with:
           path: survey
           key: survey-${{ hashFiles('tools/map/survey.sh', 'tools/map/place.txt') }}
+
+      - name: Keep what a failed survey got in the cache
+        # The scan takes a quarter of an hour to read, and the image server often gives up on a photograph: what
+        # was got before that is kept, and the next survey goes on from it.
+        if: always() && steps.surveyed.outcome == 'failure'
+        uses: actions/cache/save@v6
+        with:
+          path: survey
+          key: survey-partial-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Bake the world
         run: |

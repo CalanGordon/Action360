@@ -314,6 +314,9 @@ typedef struct {
 	float half;
 	// The highest thing in each cell, metres over the sea: fine near the middle, coarser round about. The bare ground.
 	Grid top_near, top_far, ground;
+	// The land far round, metres over the sea, for the mountains on the skyline: finer near, coarser far. Either may
+	// be missing (no values).
+	Grid hills_near, hills_far;
 	float ground_low, ground_high;
 	// Photographs from the air, and the same with near infrared for red, red for green and green for blue.
 	Picture photo_near, plants_near, photo_far, plants_far;
