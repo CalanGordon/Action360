@@ -309,6 +309,7 @@ bool scene_load(Scene *scene, const char *path)
 		header->ground_far >= header->texture_count || header->ground_near >= header->texture_count ||
 		header->ground_kinds >= header->texture_count || header->ground_grain >= header->texture_count ||
 		header->ground_lean >= header->texture_count || header->sky >= header->texture_count ||
+		header->smoke_lit >= header->texture_count || header->smoke_lit_too >= header->texture_count ||
 		header->border_count < 3 || header->border_count > PACK_BORDER_MAX) {
 		xsdk_log_write("scene: %s's tables lie outside it", path);
 		return false;

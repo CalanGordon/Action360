@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 enum {
-	PACK_MAGIC = 0x41435409,
+	PACK_MAGIC = 0x4143540A,
 	// A vertex: its place (three floats), its marks (four bytes: how much sky it sees, how it sways in wind, soot, and
 	// one spare), its normal and its tangent (four signed bytes each, the tangent's fourth the bitangent's sign), and
 	// its place on its picture (two floats). src/shaders/object.vert reads them in this order.
@@ -223,6 +223,11 @@ typedef struct {
 	// flight, a mesh that lies along its x.
 	uint32_t shards[PACK_SHARDS];
 	uint32_t shell;
+	// Smoke's pictures (src/smoke.h): textures of small clouds in rows, SMOKE_SHAPES_ACROSS a side. The first holds
+	// each cloud's light from its right, its top and its back in red, green and blue, as square roots, and what it
+	// hides in alpha; the second its light from its left, its bottom and its front.
+	uint32_t smoke_lit;
+	uint32_t smoke_lit_too;
 	// The sun's view of everything that stands still: how far along its rays the first thing lit lies, 16 bits a
 	// texel, big-endian, rows from the top. A place in the world times shadow_rows is where it falls in that picture
 	// (0 to 1 across and down) and its own depth (0 nearest the sun to 1).

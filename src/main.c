@@ -28,6 +28,8 @@
 #include "assets.h"
 #include "ground.h"
 #include "scene.h"
+#include "smoke.h"
+#include "smoke_draw.h"
 #include "tank.h"
 #include "world.h"
 #include "wreck.h"
@@ -51,13 +53,14 @@ enum {
 	MAX_HEIGHT = 720,
 	CONTROLLERS = 4,
 	// Frames 1 to CHECK_VIEWS are the checks' own: plain views the app reads back. Frame 0 lands on whatever eDRAM
-	// held. The first two look down on the map from high over its middle, the third along the ground, the last at
-	// the sky.
-	CHECK_VIEWS = 4,
+	// held. The first two look down on the map from high over its middle, the third along the ground, the fourth at
+	// the sky, and the last at the sky with one puff of smoke before it.
+	CHECK_VIEWS = 5,
 	VIEW_DOWN = 0,
 	VIEW_DOWN_AGAIN = 1,
 	VIEW_STREET = 2,
 	VIEW_SKY = 3,
+	VIEW_SMOKE = 4,
 	TEXT_MAX = 160,
 	LOG_EVERY_FRAMES = 900,
 	// A held D-pad repeats after this many frames, then every few.
@@ -67,6 +70,10 @@ enum {
 	SLOW_FRAME_US = 25000,
 	// Shells in flight at once, at the most.
 	SHELLS = 4,
+	// Of the pieces that go in a frame, how many raise dust.
+	DUST_PIECES = 3,
+	// Buildings that can be noted as burning.
+	ALIGHT = 1024,
 };
 
 // Colours stay out of the enum: one past INT_MAX would make every constant in it unsigned (xsdk:docs/PITFALLS.md,
@@ -111,6 +118,19 @@ static const float RAM_SPEED = 0.5f;
 static const float RAM_REACH = 1.3f;
 static const float RAM_HEIGHT = 1.0f;
 // How high over the start the checks' views down look from, metres.
+// How long after the tank throws its smoke shells it can throw the next lot, seconds.
+static const float SMOKE_RELOAD_SECONDS = 12.0f;
+// The wind that carries smoke, metres a second: the way the leaves lean (src/scene.c).
+static const float WIND_X = 1.3f;
+static const float WIND_Z = 1.0f;
+// The dust a shell throws up off bare ground, as the screen holds colours.
+static const float EARTH_DUST[3] = { 0.66f, 0.58f, 0.47f };
+// A building that comes down burns where it stood, from this long after it starts to fall, for this long.
+static const float FIRE_WAIT = 2.5f;
+static const float FIRE_SECONDS = 50.0f;
+// The check's puff: how far before the eye, and how large, metres.
+static const float CHECK_PUFF_AWAY = 12.0f;
+static const float CHECK_PUFF_SIZE = 6.0f;
 static const float CHECK_HEIGHT = 420.0f;
 static const char SCENE_PATH[] = "game:/scene.bin";
 
@@ -154,6 +174,10 @@ typedef struct {
 	uint32_t things;
 	uint32_t draws;
 	uint32_t triangles;
+	// The smoke: puffs drawn, how much of the screen they covered between them in hundredths, and the most a frame.
+	uint32_t puffs;
+	uint32_t cover;
+	uint32_t most_cover;
 	uint32_t missed_before;
 } Run;
 
@@ -171,7 +195,7 @@ static void check(const char *name, bool passed);
 static void log_checks(void);
 static void check_selection(const World *world, const Player *player, Vec3 eye, float aspect);
 static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t height, uint32_t view, uint32_t pieces,
-	uint32_t whole_pieces, SceneCount drawn);
+	uint32_t whole_pieces, SceneCount drawn, SmokeDrawn smoked);
 
 static uint64_t now_us(void)
 {
@@ -334,7 +358,7 @@ static void draw_text(const Player *player, const Tank *tank, uint32_t height, f
 			"Flying.  Left stick: move (click for speed)   Right stick: look   Triggers: rise and sink   Y: back to the tank");
 	} else {
 		(void)snprintf(line, sizeof line,
-			"Left stick: drive and steer   Right stick: look and aim   Right trigger: fire   Y: leave the tank and fly   %.0f km/h",
+			"Left stick: drive   Right stick: look and aim   Right trigger: fire   Left bumper: smoke   Y: leave the tank and fly   %.0f km/h",
 			(double)fabsf(tank->speed) * 3.6);
 		draw_line(40, (int32_t)height - 74, 1, line);
 	}
@@ -383,6 +407,11 @@ static void log_run(Run *run)
 			(unsigned)(run->draws / run->frames), (unsigned)(run->triangles / run->frames),
 			(unsigned)(run->select_us / run->frames), (unsigned)(run->step_us / run->frames),
 			(unsigned)(run->draw_us / run->frames), (unsigned)(stats.missed - run->missed_before));
+		if (run->puffs)
+			xsdk_log_write("run: of smoke, a frame drew %u puffs that covered the screen %.2f times over between them, %.2f at"
+						   " the most",
+				(unsigned)(run->puffs / run->frames), (double)run->cover / (double)run->frames / 100.0,
+				(double)run->most_cover / 100.0);
 	}
 	*run = (Run){ .missed_before = stats.missed };
 }
@@ -393,9 +422,17 @@ static float land_height(void *context, float x, float z)
 	return world_height((const World *)context, x, z);
 }
 
+// The colour of the dust a piece of a building makes: its own, paler.
+static void piece_dust(const PackPiece *piece, float dust[3])
+{
+	for (uint32_t k = 0; k < 3; k++)
+		dust[k] = clampf(0.42f + 0.45f * piece->tint[k], 0.0f, 1.0f);
+}
+
 // A shell's frame of flight: it falls as it goes, and bursts on the first piece of a building or the first ground in
-// its way, breaking what stands within reach of there. Returns how many pieces it broke.
-static uint32_t shell_fly(Shell *shell, Wreck *wreck, const World *world, float seconds)
+// its way, breaking what stands within reach of there and throwing up smoke and dust. Returns how many pieces it
+// broke, and counts its burst.
+static uint32_t shell_fly(Shell *shell, Wreck *wreck, Smoke *smoke, const World *world, float seconds, uint32_t *bursts)
 {
 	const Vec3 from = shell->at;
 	shell->velocity.y -= SHELL_FALL * seconds;
@@ -404,6 +441,7 @@ static uint32_t shell_fly(Shell *shell, Wreck *wreck, const World *world, float 
 	float along = 1.0f;
 	uint32_t piece = 0;
 	bool burst = wreck_meets(wreck, from, vec3_add(from, step), &along, &piece);
+	bool on_piece = burst;
 	if (!burst)
 		along = 1.0f;
 	// The land, looked for a few places along the way: a shell covers some metres a frame.
@@ -411,6 +449,7 @@ static uint32_t shell_fly(Shell *shell, Wreck *wreck, const World *world, float 
 		const float t = along * (float)i / 4.0f;
 		const Vec3 p = vec3_add(from, vec3_scale(step, t));
 		if (p.y < world_height(world, p.x, p.z)) {
+			on_piece = on_piece && t >= along;
 			along = t;
 			burst = true;
 			break;
@@ -422,7 +461,20 @@ static uint32_t shell_fly(Shell *shell, Wreck *wreck, const World *world, float 
 		return 0;
 	}
 	shell->live = false;
+	(*bursts)++;
 	const float speed = vec3_length(shell->velocity);
+	// What it throws up: smoke, and the dust of what it hit, off the wall's face or up off the ground and back the
+	// way the shell came.
+	const Vec3 back = vec3_scale(shell->velocity, speed > 1.0f ? -1.0f / speed : 0.0f);
+	Vec3 away = vec3_normalize(vec3_add(vec3_scale(back, 0.5f), vec3(0.0f, 1.0f, 0.0f)));
+	float dust[3] = { EARTH_DUST[0], EARTH_DUST[1], EARTH_DUST[2] };
+	if (on_piece && piece < wreck->piece_count) {
+		const PackPiece *const hit = &wreck->pieces[piece];
+		const Vec3 out = vec3(hit->out[0], hit->out[1], hit->out[2]);
+		away = vec3_dot(out, back) < 0.0f ? vec3_scale(out, -1.0f) : out;
+		piece_dust(hit, dust);
+	}
+	smoke_burst(smoke, shell->at, away, dust);
 	return wreck_blast(wreck, shell->at, WRECK_BLAST_REACH,
 		vec3_scale(shell->velocity, speed > 1.0f ? WRECK_BLAST_PUSH / speed : 0.0f));
 }
@@ -622,6 +674,24 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 	xsdk_log_write("app: %u buildings come apart, in %u pieces", (unsigned)wreck.building_count,
 		(unsigned)header->piece_count);
 	check_collapse(scene, world);
+	// Smoke and dust: what the gun's bursts throw up, what falling pieces raise, the tank's smoke shells, and the
+	// fires of buildings brought down.
+	static Smoke smoke;
+	static Smoke check_smoke;
+	static SmokeDraw smoke_drawing;
+	static uint8_t alight[ALIGHT];
+	memset(alight, 0, sizeof alight);
+	smoke_start(&smoke, vec3(WIND_X, 0.0f, WIND_Z), land_height, (void *)world);
+	smoke_start(&check_smoke, vec3(0.0f, 0.0f, 0.0f), NULL, NULL);
+	const bool smoking = smoke_draw_open(&smoke_drawing);
+	check("app: the smoke's shaders and its memory on the GPU were made", smoking);
+	float smoke_reload = 0.0f;
+	uint32_t bursts = 0;
+	uint32_t screens = 0;
+	uint32_t fires = 0;
+	uint32_t dusted = 0;
+	uint32_t felled_seen = 0;
+	uint32_t most_puffs = 0;
 	float reload = 0.0f;
 	uint32_t fired = 0;
 	uint32_t rammed = 0;
@@ -692,7 +762,14 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 			}
 			for (uint32_t i = 0; i < SHELLS; i++)
 				if (shells[i].live)
-					(void)shell_fly(&shells[i], &wreck, world, seconds);
+					(void)shell_fly(&shells[i], &wreck, &smoke, world, seconds, &bursts);
+			// The smoke shells: the left bumper throws a fan of them ahead of the turret, to land and smoke there.
+			smoke_reload = smoke_reload > seconds ? smoke_reload - seconds : 0.0f;
+			if (!player.flying && (pad.pressed & INPUT_GAMEPAD_LEFT_SHOULDER) && smoke_reload <= 0.0f) {
+				smoke_screen(&smoke, tank.at, tank.yaw + tank.turret);
+				smoke_reload = SMOKE_RELOAD_SECONDS;
+				screens++;
+			}
 			rammed += ram(&tank, scene, &wreck);
 			// What has lost its hold falls, the wreckage moves, and what went this frame leaves the picture.
 			wreck_step(&wreck, seconds);
@@ -702,7 +779,40 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 				const uint32_t gone = wreck_taken(&wreck, &gone_pieces, &gone_meshes);
 				for (uint32_t i = 0; i < gone; i++)
 					scene_take(scene, gone_pieces[i], gone_meshes[i]);
+				// Dust where pieces went: of a few of them a frame, spread among them, as a building that comes down
+				// loses hundreds in a second and the air holds only so many puffs.
+				const uint32_t every = gone > DUST_PIECES ? gone / DUST_PIECES : 1;
+				for (uint32_t i = 0; i < gone; i += every) {
+					if (gone_pieces[i] >= header->piece_count)
+						continue;
+					const PackPiece *const piece = &scene->pieces[gone_pieces[i]];
+					float dust[3];
+					piece_dust(piece, dust);
+					const Vec3 middle = vec3((piece->low[0] + piece->high[0]) * 0.5f, (piece->low[1] + piece->high[1]) * 0.5f,
+						(piece->low[2] + piece->high[2]) * 0.5f);
+					const Vec3 half = vec3((piece->high[0] - piece->low[0]) * 0.5f + 0.3f, (piece->high[1] - piece->low[1]) * 0.5f + 0.3f,
+						(piece->high[2] - piece->low[2]) * 0.5f + 0.3f);
+					smoke_dust(&smoke, middle, half, vec3(piece->out[0] * 0.8f, piece->out[1] * 0.8f, piece->out[2] * 0.8f), dust,
+						gone > DUST_PIECES ? 1 : 2);
+					dusted++;
+				}
 			}
+			// A building told to come down whole burns where it stood, once it is down.
+			if (wreck.felled != felled_seen) {
+				felled_seen = wreck.felled;
+				for (uint32_t b = 0; b < wreck.building_count && b < ALIGHT; b++) {
+					const WreckBuilding *const building = &wreck.buildings[b];
+					if (!building->doomed || alight[b])
+						continue;
+					alight[b] = 1;
+					Vec3 at = vec3((building->low[0] + building->high[0]) * 0.5f, 0.0f, (building->low[2] + building->high[2]) * 0.5f);
+					at.y = world_height(world, at.x, at.z);
+					const float across = fminf(building->high[0] - building->low[0], building->high[2] - building->low[2]);
+					smoke_fire(&smoke, at, clampf(across * 0.6f, 2.0f, 9.0f), FIRE_WAIT, FIRE_SECONDS);
+					fires++;
+				}
+			}
+			smoke_step(&smoke, seconds);
 			// The border: whoever is past it, the tank or the eye that flies, has ten seconds to come back.
 			const Vec3 at = player.flying ? player.eye : tank.at;
 			const bool inside = world_inside(header->border, header->border_count, at.x, at.z);
@@ -756,6 +866,7 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 		xsdk_gpu_set_target(width, height);
 		uint32_t land_triangles = 0;
 		SceneCount drawn = { 0 };
+		SmokeDrawn smoked = { 0 };
 		const uint64_t draw_start = now_us();
 		if (frame > 0) {
 			if (!checking)
@@ -774,6 +885,14 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 				drawn.draws += wreckage.draws;
 				drawn.triangles += wreckage.triangles;
 			}
+			// The smoke last, over everything. The last check's view is of one puff alone, before the eye.
+			if (!checking) {
+				smoked = smoke_draw(&smoke_drawing, scene, &view, &smoke);
+			} else if (frame - 1 == VIEW_SMOKE) {
+				static const float pale[3] = { 0.86f, 0.86f, 0.84f };
+				smoke_puff(&check_smoke, vec3_add(view.eye, vec3_scale(view.forward, CHECK_PUFF_AWAY)), CHECK_PUFF_SIZE, pale);
+				smoked = smoke_draw(&smoke_drawing, scene, &view, &check_smoke);
+			}
 			scene_end(scene);
 		}
 		if (out_seconds > 0.0f && !checking)
@@ -787,7 +906,7 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 		// colour before a frame of theirs, which draws no sky.
 		xsdk_gpu_resolve(address, width, height, frame < CHECK_VIEWS ? CHECK_CLEAR_ARGB : ground_horizon_argb);
 		if (checking)
-			check_view(scene, address, width, height, frame - 1, pieces, whole_pieces, drawn);
+			check_view(scene, address, width, height, frame - 1, pieces, whole_pieces, drawn, smoked);
 		xsdk_present_end();
 
 		if (playing) {
@@ -804,7 +923,11 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 				runs[i]->things += drawn.things;
 				runs[i]->draws += drawn.draws;
 				runs[i]->triangles += drawn.triangles + land_triangles;
+				runs[i]->puffs += smoked.puffs;
+				runs[i]->cover += smoked.cover;
+				runs[i]->most_cover = smoked.cover > runs[i]->most_cover ? smoked.cover : runs[i]->most_cover;
 			}
+			most_puffs = smoked.puffs > most_puffs ? smoked.puffs : most_puffs;
 			// The speed is judged at the radii the app starts with: turned up, they are the player's to pay for.
 			if (player.near_radius == NEAR_RADIUS && player.blend == BLEND) {
 				judged_frames++;
@@ -837,6 +960,17 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 		(unsigned)fired, (unsigned)wreck.blasted, (unsigned)rammed, (unsigned)wreck.fallen, (unsigned)wreck.felled,
 		(unsigned)scene->taken);
 	check("app: every piece that broke or fell was taken from the picture", scene->taken == wreck.blasted + wreck.fallen);
+	xsdk_log_write("app: %u shells burst, %u lots of smoke shells were thrown and %u fallen buildings burned; %u pieces "
+				   "raised dust; %u puffs of smoke and dust were made in all, %u of them in the air at the end, and the most a "
+				   "frame drew was %u",
+		(unsigned)bursts, (unsigned)screens, (unsigned)fires, (unsigned)dusted, (unsigned)smoke.made,
+		(unsigned)smoke_count(&smoke), (unsigned)most_puffs);
+	// A burst is a flash, five puffs of smoke and nine of dust; a piece that raises dust, one puff at the least.
+	check("app: every burst threw up its smoke, and every piece that should have raised its dust",
+		smoke.made >= bursts * 15 + dusted);
+	if (bursts + screens + dusted > 0)
+		check("app: where there was smoke in the air, frames drew it", most_puffs > 0);
+	smoke_draw_close(&smoke_drawing);
 	if (all.frames)
 		xsdk_log_write("app: in all %u frames at %.1f a second, %u of them slow", (unsigned)all.frames,
 			1e6 * (double)all.frames / (double)all.frame_us, (unsigned)all.slow_frames);
@@ -982,7 +1116,7 @@ static bool read_frame(uint32_t address, uint32_t width, uint32_t height)
 // above: if none show, the console takes a face's front the other way round from what scene.c assumed, and the app
 // turns it about before the second view, which looks again.
 static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t height, uint32_t view, uint32_t pieces,
-	uint32_t whole_pieces, SceneCount drawn)
+	uint32_t whole_pieces, SceneCount drawn, SmokeDrawn smoked)
 {
 	const uint64_t start = now_us();
 	const NTSTATUS status = xsdk_gpu_wait(xsdk_gpu_fence(), FENCE_TIMEOUT_MS);
@@ -992,6 +1126,8 @@ static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t 
 	uint32_t land_pixels = 0;
 	uint32_t thing_pixels = 0;
 	uint32_t other_pixels = 0;
+	// Those of neither that lie about the middle of the screen: a quarter in from each side, a tenth from top and bottom.
+	uint32_t middle_other = 0;
 	uint32_t holes = 0;
 	uint32_t ground_columns = 0;
 	uint32_t first_hole_x = 0;
@@ -1012,8 +1148,11 @@ static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t 
 			const bool clear = dark_red && green && dark_blue;
 			land_pixels += land;
 			thing_pixels += thing;
-			if (!land && !thing && !clear && !other_pixels++)
-				first_other = pixel;
+			if (!land && !thing && !clear) {
+				middle_other += x >= width / 4 && x < width * 3 / 4 && y >= height / 10 && y < height * 9 / 10;
+				if (!other_pixels++)
+					first_other = pixel;
+			}
 			if (land) {
 				below_ground = true;
 			} else if (clear && below_ground && !holes++) {
@@ -1056,6 +1195,20 @@ static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t 
 			land_pixels > all_pixels / 20 && thing_pixels > all_pixels / 200);
 		check("app: the view draws fewer pieces of land than lie about the eye", pieces > 0 && pieces < whole_pieces);
 		break;
+	case VIEW_SMOKE: {
+		// One pale puff before the eye, over a clear sky: this is the first the GPU is asked to blend, to take corners the
+		// CPU wrote that frame, and to light a cloud by its six pictures.
+		const uint32_t middle = got ? __builtin_bswap32(frame_pixels[height / 2 * width + width / 2]) : 0;
+		xsdk_log_write("app: of smoke the view drew %u puffs, covering %u hundredths of the screen: %u pixels of them, %u"
+					   " about the middle, and the middle one held %08X",
+			(unsigned)smoked.puffs, (unsigned)smoked.cover, (unsigned)other_pixels, (unsigned)middle_other, (unsigned)middle);
+		check("app: a puff of smoke before the eye shows about the middle of the screen and nowhere else",
+			got && smoked.puffs == 1 && other_pixels > all_pixels / 50 && other_pixels < all_pixels / 4 &&
+				middle_other == other_pixels && land_pixels == 0 && thing_pixels == 0);
+		check("app: the puff is lit, and hides the sky where it is thickest",
+			(middle >> 16 & 0xFF) > 0x50 && (middle >> 8 & 0xFF) > 0x50 && (middle & 0xFF) > 0x50);
+		break;
+	}
 	default:
 		check("app: a view of the sky alone shows no ground and nothing standing",
 			got && land_pixels == 0 && thing_pixels == 0 && other_pixels == 0);

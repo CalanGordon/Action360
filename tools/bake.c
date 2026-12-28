@@ -336,6 +336,7 @@ int main(int argc, char **argv)
 	city_build(assets, land_at, &header);
 	tank_build(assets, &header);
 	wreck_build(&header);
+	smoke_build(&header);
 	light_gather();
 	light_shade();
 	const Vec3 sun = city_sun();

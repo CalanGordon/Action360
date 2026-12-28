@@ -403,6 +403,9 @@ bool way_holds(const Way *way, float x, float z);
 // Two pictures of the survey from straight above: preview_survey_shape.jpg and preview_survey_photo.jpg.
 void survey_preview(const char *folder);
 
+// Smoke's pictures (bake_smoke.c): small clouds, each lit from six sides.
+void smoke_build(PackHeader *header);
+
 // What breaks, tried (bake_trial.c)
 
 enum { HURTS = 3, HURT_SHARDS = 320 };

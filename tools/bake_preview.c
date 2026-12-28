@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/smoke.h"
 #include "../src/world.h"
 
 enum {
@@ -374,8 +375,124 @@ static void draw_land(float (*height)(float x, float z))
 	}
 }
 
+// What the screen's curve makes of light (src/shaders/object.frag), and the light it makes a shown colour from.
+static float curve(float light)
+{
+	return sqrtf(light * 0.9775f / (1.0f + light * 0.85f));
+}
+
+static float uncurve(float shown)
+{
+	shown = shown < 0.0f ? 0.0f : shown > 0.97f ? 0.97f : shown;
+	return shown * shown / (0.9775f - 0.85f * shown * shown);
+}
+
+// The ground under the smoke, which knows nothing of the baker's own types.
+static float (*smoke_height)(float x, float z);
+
+static float smoke_ground(void *context, float x, float z)
+{
+	(void)context;
+	return smoke_height(x, z);
+}
+
+// Smoke and dust, as the console draws them (src/smoke_draw.c, src/shaders/smoke.*): the same puffs chosen by the same
+// rules, each a square facing the eye, lit through its pictures, the farthest first, and laid over what is there as
+// the console's blending lays it, in the screen's own numbers.
+static void draw_smoke(const Smoke *smoke, Vec3 eye, Vec3 forward, Vec3 right, Vec3 up)
+{
+	static SmokeSprite sprites[SMOKE_PUFFS];
+	const uint32_t count = smoke_sprites(smoke, eye, forward, 50.0f, 15.0f, 0.14f, sprites, SMOKE_PUFFS);
+	const Picture *const lit = &textures[pack->smoke_lit].picture;
+	const Picture *const lit_too = &textures[pack->smoke_lit_too].picture;
+	const float tangent = tanf(FIELD * 0.5f);
+	const float sun_view[3] = { vec3_dot(sun, right), vec3_dot(sun, up), -vec3_dot(sun, forward) };
+	const float up_view[3] = { right.y, up.y, -forward.y };
+	float cover = 0.0f;
+	for (uint32_t i = 0; i < count; i++) {
+		const SmokeSprite *const sprite = &sprites[i];
+		const Vec3 to = vec3_sub(sprite->at, eye);
+		const float depth = vec3_dot(to, forward);
+		if (depth < NEAR)
+			continue;
+		const float scale = (float)HIGH * 0.5f / (tangent * depth);
+		const float cx = (float)WIDE * 0.5f + vec3_dot(to, right) * scale;
+		const float cy = (float)HIGH * 0.5f - vec3_dot(to, up) * scale;
+		const float half = sprite->size * 0.5f * scale;
+		const float c = cosf(sprite->turn), s = sinf(sprite->turn);
+		// The light, as smoke.vert works it out.
+		const float to_sun[3] = { c * sun_view[0] + s * sun_view[1], c * sun_view[1] - s * sun_view[0], sun_view[2] };
+		const float to_up[3] = { c * up_view[0] + s * up_view[1], c * up_view[1] - s * up_view[0], up_view[2] };
+		float sun_first[3], sun_second[3], sky_first[3], sky_second[3];
+		for (uint32_t k = 0; k < 3; k++) {
+			const float from = fmaxf(to_sun[k], 0.0f), against = fmaxf(-to_sun[k], 0.0f);
+			sun_first[k] = from * from;
+			sun_second[k] = against * against;
+			const float above = fmaxf(to_up[k], 0.0f), below = fmaxf(-to_up[k], 0.0f);
+			sky_first[k] = above * above * 0.62f + 0.063f;
+			sky_second[k] = below * below * 0.62f + 0.063f;
+		}
+		const float behind = sun_second[2] * sun_second[2];
+		const float away = vec3_length(to);
+		const float toward = fmaxf(vec3_dot(to, sun) / fmaxf(away, 0.001f), 0.0f);
+		const float toward8 = powf(toward, 8.0f);
+		const float fog = 1.0f - expf(-away * pack->haze_per_metre);
+		static const float FIRE[3] = { 1.0f, 0.48f, 0.14f };
+		float sunlit[3], skylit[3], fire[3], air[3];
+		for (uint32_t k = 0; k < 3; k++) {
+			const float colour = sprite->colour[k] * sprite->colour[k];
+			sunlit[k] = colour * SUNLIGHT[k] * (1.0f + 0.7f * behind);
+			skylit[k] = colour * SKYLIGHT[k];
+			fire[k] = FIRE[k] * fminf(sprite->glow, 8.0f);
+			air[k] = haze[k] + SUNLIGHT[k] * GLOW * toward8;
+		}
+		const float reach = half * 1.4143f;
+		const int32_t x0 = (int32_t)fmaxf(cx - reach, 0.0f), x1 = (int32_t)fminf(cx + reach + 1.0f, (float)WIDE);
+		const int32_t y0 = (int32_t)fmaxf(cy - reach, 0.0f), y1 = (int32_t)fminf(cy + reach + 1.0f, (float)HIGH);
+		if (x1 <= x0 || y1 <= y0)
+			continue;
+		cover += fminf(2.0f * half / (float)WIDE, 1.0f) * fminf(2.0f * half / (float)HIGH, 1.0f);
+		const float cell_u = (float)(sprite->shape % SMOKE_SHAPES_ACROSS), cell_v = (float)(sprite->shape / SMOKE_SHAPES_ACROSS);
+		#pragma omp parallel for schedule(static)
+		for (int32_t py = y0; py < y1; py++) {
+			for (int32_t px = x0; px < x1; px++) {
+				// Where the pixel lies in the puff's picture, -1 to 1 each way: the picture is turned on the screen.
+				const float ox = ((float)px + 0.5f - cx) / half, oy = -((float)py + 0.5f - cy) / half;
+				const float a = ox * c + oy * s, b = oy * c - ox * s;
+				if (fabsf(a) >= 1.0f || fabsf(b) >= 1.0f)
+					continue;
+				const size_t pixel = (size_t)py * WIDE + (size_t)px;
+				if (depths[pixel] > 1.0f / depth)
+					continue;
+				const float u = (cell_u + (a + 1.0f) * 0.5f) / (float)SMOKE_SHAPES_ACROSS;
+				const float v = (cell_v + (1.0f - b) * 0.5f) / (float)SMOKE_SHAPES_ACROSS;
+				float first[4], second[4];
+				picture_sample(lit, u, v, first);
+				picture_sample(lit_too, u, v, second);
+				const float alpha = first[3] * sprite->alpha;
+				if (alpha <= 0.0f)
+					continue;
+				float sun_share = 0.0f, sky_share = 0.0f;
+				for (uint32_t k = 0; k < 3; k++) {
+					sun_share += sun_first[k] * first[k] * first[k] + sun_second[k] * second[k] * second[k];
+					sky_share += sky_first[k] * first[k] * first[k] + sky_second[k] * second[k] * second[k];
+				}
+				const float flame = 0.3f + 0.7f * second[2] * second[2];
+				for (uint32_t k = 0; k < 3; k++) {
+					float shade = sunlit[k] * sun_share + skylit[k] * sky_share + fire[k] * flame;
+					shade += (air[k] - shade) * fog;
+					const float under = curve(colours[pixel * 3 + k]);
+					colours[pixel * 3 + k] = uncurve(under + (curve(shade) - under) * alpha);
+				}
+			}
+		}
+	}
+	printf("bake: of smoke the picture has %u puffs of %u in the air, covering the screen %.2f times over between them\n",
+		(unsigned)count, (unsigned)smoke_count(smoke), (double)cover);
+}
+
 static void shot(const char *folder, const char *name, Vec3 eye, Vec3 target, float (*height)(float x, float z),
-	const Hurt *hurt)
+	const Hurt *hurt, const Smoke *smoke)
 {
 	const Vec3 forward = vec3_normalize(vec3_sub(target, eye));
 	const Mat4 look = mat4_look(eye, forward);
@@ -424,6 +541,8 @@ static void shot(const char *folder, const char *name, Vec3 eye, Vec3 target, fl
 	}
 	dressed = PACK_NONE;
 	tank_pose(pack, vec3(pack->start[0], pack->start[1], pack->start[2]), pack->start_yaw, draw_tank_part);
+	if (smoke)
+		draw_smoke(smoke, eye, forward, right, up);
 
 	Picture picture = picture_new(WIDE, HIGH);
 	for (size_t i = 0; i < (size_t)WIDE * HIGH; i++) {
@@ -499,13 +618,59 @@ void preview_draw(const char *folder, const PackHeader *header, const uint16_t *
 			shots[s].target[1], m + shots[s].target[2]);
 		if (s == 0)
 			target = vec3(header->start[0] + ahead.x * 60.0f, header->start[1] + 9.0f, header->start[2] + ahead.z * 60.0f);
-		shot(folder, shots[s].name, eye, target, height, NULL);
+		shot(folder, shots[s].name, eye, target, height, NULL, NULL);
 	}
 	// What the gun does, as the trial left it (tools/bake_trial.c).
 	for (uint32_t h = 0; h < hurt_count; h++) {
 		char name[32];
 		snprintf(name, sizeof name, "hit_%u", (unsigned)(h + 1));
-		shot(folder, name, hurts[h].eye, hurts[h].target, height, &hurts[h]);
+		shot(folder, name, hurts[h].eye, hurts[h].target, height, &hurts[h], NULL);
+	}
+	// Smoke and dust (src/smoke.h), run by the console's own rules for as long as each picture says and drawn as the
+	// console draws it. The tank's smoke shells from the start, seen from behind the tank and then from high to one
+	// side, where most of the screen lies past the near radius; a shell's burst on the first building the trial hit,
+	// a third of a second on; and the fire of a building brought down, half a minute on.
+	{
+		static Smoke smoke;
+		smoke_height = height;
+		const Vec3 start = vec3(header->start[0], header->start[1], header->start[2]);
+		const Vec3 ahead = vec3(cosf(header->start_yaw), 0.0f, sinf(header->start_yaw));
+		const Vec3 aside = vec3(-ahead.z, 0.0f, ahead.x);
+		const Vec3 wind = vec3(1.3f, 0.0f, 1.0f);
+		smoke_start(&smoke, wind, smoke_ground, NULL);
+		smoke_screen(&smoke, start, header->start_yaw);
+		for (uint32_t step = 0; step < 9 * 30; step++)
+			smoke_step(&smoke, 1.0f / 30.0f);
+		Vec3 eye = vec3_add(vec3_sub(start, vec3_scale(ahead, 11.0f)), vec3_scale(aside, 3.5f));
+		eye.y = height(eye.x, eye.z) + 1.8f;
+		shot(folder, "smoke_1", eye, vec3_add(start, vec3(ahead.x * 60.0f, 6.0f, ahead.z * 60.0f)), height, NULL, &smoke);
+		eye = vec3_add(vec3_sub(start, vec3_scale(ahead, 70.0f)), vec3_scale(aside, 60.0f));
+		eye.y = height(eye.x, eye.z) + 40.0f;
+		shot(folder, "smoke_2", eye, vec3_add(start, vec3(ahead.x * 30.0f, 2.0f, ahead.z * 30.0f)), height, NULL, &smoke);
+		if (hurt_count > 0) {
+			static const float dust[3] = { 0.8f, 0.76f, 0.7f };
+			Vec3 back = vec3_sub(hurts[0].eye, hurts[0].target);
+			back.y = 0.0f;
+			back = vec3_normalize(back);
+			smoke_start(&smoke, wind, smoke_ground, NULL);
+			smoke_burst(&smoke, vec3_add(hurts[0].target, vec3_scale(back, 0.3f)), back, dust);
+			for (uint32_t step = 0; step < 20; step++)
+				smoke_step(&smoke, 1.0f / 60.0f);
+			shot(folder, "smoke_3", hurts[0].eye, hurts[0].target, height, &hurts[0], &smoke);
+			const uint32_t burnt = hurt_count > 1 ? 1 : 0;
+			Vec3 foot = hurts[burnt].target;
+			foot.y = height(foot.x, foot.z);
+			Vec3 off = vec3_sub(hurts[burnt].eye, hurts[burnt].target);
+			off.y = 0.0f;
+			// The fire is inside what was hit, four metres behind the face the trial hit.
+			smoke_start(&smoke, wind, smoke_ground, NULL);
+			smoke_fire(&smoke, vec3_sub(foot, vec3_scale(vec3_normalize(off), 4.0f)), 6.0f, 0.0f, 60.0f);
+			for (uint32_t step = 0; step < 30 * 30; step++)
+				smoke_step(&smoke, 1.0f / 30.0f);
+			eye = vec3_add(hurts[burnt].target, vec3_scale(off, 2.6f));
+			eye.y = height(eye.x, eye.z) + 5.0f;
+			shot(folder, "smoke_4", eye, vec3_add(foot, vec3(0.0f, 9.0f, 0.0f)), height, &hurts[burnt], &smoke);
+		}
 	}
 	for (uint32_t l = 1; l < grain_count; l++)
 		picture_free(&grains[l]);

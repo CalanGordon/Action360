@@ -24,6 +24,8 @@ add_executable(app
 	src/ground.c
 	src/main.c
 	src/scene.c
+	src/smoke.c
+	src/smoke_draw.c
 	src/tank.c
 	src/wreck.c
 	src/world.c
@@ -45,6 +47,8 @@ xsdk_add_shaders(app
 	src/shaders/object.vert
 	src/shaders/sky.frag
 	src/shaders/sky.vert
+	src/shaders/smoke.frag
+	src/shaders/smoke.vert
 )
 
 # A title ID and a name of its own, so the dashboard shows it as Action and its saves, when it has any, are its own.
