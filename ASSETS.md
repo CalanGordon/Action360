@@ -11,6 +11,8 @@ the names are not.
   as OpenStreetMap gave it, fetched by `mac/map.sh`.
 - **The heights of the ground, the buildings and the trees:** the U.S. Geological Survey's 3D Elevation Program, a
   laser scan from the air (`NV_ClarkCo_2_B22`, flown in 2022). Public domain.
+- **The mountains on the skyline:** the same program's elevation model of the land for 72 km round. Public
+  domain.
 - **The colours of the ground and the roofs:** the U.S. Department of Agriculture's National Agriculture Imagery
   Program, photographs from the air, served by the U.S. Geological Survey. Public domain.
 

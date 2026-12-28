@@ -154,18 +154,22 @@ What is here so far: phase two, a map to test on.
   fine). Google's maps and 3D pictures were looked at to understand the place and are never copied into anything.
 - **The sources the user agreed:** CC0 textures, models and skies from Poly Haven and ambientCG; OpenStreetMap
   (Open Database License: credit it, which `ASSETS.md` does); and the U.S. Geological Survey's public-domain laser
-  scan (3DEP) and photographs from the air (NAIP). Anything else needs asking. Poly Haven has no palm trees.
+  scan and elevation model (3DEP) and photographs from the air (NAIP). Anything else needs asking. Poly Haven has
+  no palm trees.
 - **The survey.** `mac/map.sh` fetches OpenStreetMap's streets and outlines into `tools/map/osm.json.gz`, which is
   committed. `tools/map/survey.sh` runs **on GitHub's machine in the build**: it reads the laser scan with PDAL
   (from PDAL's own Docker image, as Ubuntu has no package) into grids of heights (the tops of things at 0.5 m near
-  and 1 m far, the bare ground at 4 m) and fetches the photographs, colour and near infrared. That takes a quarter
-  of an hour, so the build caches it, keyed by the script and the place. OpenStreetMap has only some of the
-  buildings; the baker finds the rest in the scan.
+  and 1 m far, the bare ground at 4 m), fetches the photographs, colour and near infrared, in tiles, and the
+  heights of the land for 72 km round, for the mountains. Reading the scan takes a quarter of an hour and the
+  image server often gives up, so each grid and tile is kept once made, the build caches the survey, and a
+  failed survey's work is cached too. OpenStreetMap has only some of the buildings; the baker finds the rest in
+  the scan.
 - **The baker**, `tools/bake*.c`, runs **on GitHub's machine during the build**: `bake_survey.c` reads the survey,
   `bake_city.c` makes the map from it (the land from the scan's ground; the ground's pictures from the photographs,
   with what stood on the ground and its shadows cleaned out near the middle; a building for every outline and for
   everything the scan shows standing, built in full inside the border and plainly outside it for 1,250 m; trees
-  where the scan and the near infrared find them; the sky; the border; the start), `bake_house.c` builds a house a
+  where the scan and the near infrared find them; the sky, with the real mountains painted on its skyline; the
+  border; the start), `bake_house.c` builds a house a
   bay at a time, `bake_tank.c` the tank, `bake_gltf.c` reads the models, `bake_mesh.c` makes each mesh's near and
   far forms (meshoptimizer, fetched by the build), `bake_light.c` works out what each vertex sees of the sky and
   draws the sun's picture for shadows, `bake_preview.c` draws the map to pictures. Anything slow to work out
