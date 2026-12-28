@@ -179,6 +179,32 @@ jobs:
           path: assets
           key: assets-${{ hashFiles('tools/assets.txt') }}
 
+      - name: Look for the survey in the cache
+        id: survey
+        uses: actions/cache/restore@v6
+        with:
+          path: survey
+          key: survey-${{ hashFiles('tools/map/survey.sh', 'tools/map/place.txt') }}
+
+      - name: Survey the place from the air
+        if: steps.survey.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # The real place the map is made from, measured from the United States' public laser scan and
+          # photographs from the air (tools/map/survey.sh says how). PDAL reads the scan; it and GDAL are tools
+          # of this step alone, and no part of the app.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends pdal gdal-bin
+          pdal --version | head -n 3
+          tools/map/survey.sh tools/map/place.txt survey
+
+      - name: Keep the survey in the cache
+        if: steps.survey.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: survey
+          key: survey-${{ hashFiles('tools/map/survey.sh', 'tools/map/place.txt') }}
+
       - name: Bake the world
         run: |
           set -euo pipefail
@@ -194,11 +220,12 @@ jobs:
           ls "$src"/src/*.cpp | xargs -P 4 -I{} sh -c 'g++ -O2 -w -c "$1" -o "$2/$(basename "$1" .cpp).o"' _ {} "$obj"
           cc -std=gnu17 -O2 -w -Ithird_party/stb -c tools/stb_impl.c -o "$obj/stb_impl.o"
           cc -std=gnu17 -O2 -fopenmp -Wall -Wextra -isystem third_party/stb -I"$src/src" \
-            tools/bake.c tools/bake_base.c tools/bake_mesh.c tools/bake_gltf.c tools/bake_light.c tools/bake_set.c \
+            tools/bake.c tools/bake_base.c tools/bake_mesh.c tools/bake_gltf.c tools/bake_light.c tools/bake_set.c tools/bake_survey.c \
             tools/bake_house.c tools/bake_tank.c tools/bake_preview.c tools/json.c src/world.c \
             "$obj"/*.o -lstdc++ -lm -o "$RUNNER_TEMP/bake"
           mkdir -p baked previews
-          "$RUNNER_TEMP/bake" assets baked previews
+          gzip -dc tools/map/osm.json.gz > "$RUNNER_TEMP/osm.json"
+          "$RUNNER_TEMP/bake" assets baked previews survey "$RUNNER_TEMP/osm.json" tools/map/border.txt
           ls -l baked previews
 
       - name: Publish the previews

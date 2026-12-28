@@ -305,8 +305,8 @@ static void write_pack(const char *folder, PackHeader *header, const uint16_t *s
 
 int main(int argc, char **argv)
 {
-	if (argc != 4) {
-		fprintf(stderr, "usage: bake <assets> <folder> <previews>\n");
+	if (argc != 4 && argc != 7) {
+		fprintf(stderr, "usage: bake <assets> <folder> <previews> [<survey> <osm.json> <border.txt>]\n");
 		return 2;
 	}
 	const char *const assets = argv[1];
@@ -344,5 +344,9 @@ int main(int argc, char **argv)
 	uint16_t *const shadow = light_shadow(&header, sun, 2048, 1024);
 	write_pack(folder, &header, shadow);
 	preview_draw(previews, &header, shadow, land_at);
+	if (argc == 7) {
+		survey_load(argv[4], argv[5], argv[6]);
+		survey_preview(previews);
+	}
 	return 0;
 }

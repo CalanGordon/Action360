@@ -1,0 +1,6 @@
+# The real place the map is made from: the block round 4111 Boulder Highway, Las Vegas. The middle of the world in
+# degrees, and how far the world reaches from it each way, in metres. mac/map.sh, tools/map/survey.sh and the baker
+# all read this, so the three agree.
+lat 36.13372
+lon -115.08619
+half 2048

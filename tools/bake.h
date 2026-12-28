@@ -12,6 +12,7 @@
 
 #include "../src/pack.h"
 #include "../src/vecmath.h"
+#include "json.h"
 
 // The basics (bake_base.c)
 
@@ -284,6 +285,78 @@ void tank_build(const char *assets, PackHeader *header);
 // Draws the tank's parts where they sit when it stands at a place, for the previews: each call is one mesh and its
 // rows.
 void tank_pose(const PackHeader *header, Vec3 at, float yaw, void (*draw)(const Mesh *mesh, const float rows[3][4]));
+
+// The survey (bake_survey.c): the real place the map is made from, as tools/map/survey.sh measured it from the
+// United States' laser scan and photographs from the air, and as OpenStreetMap draws its streets and outlines. All of
+// it in the world's metres, x east and z south, the place in tools/map/place.txt at the world's middle.
+
+// A square of cells about the world's middle, rows from the north: first is the world x and z of its corner.
+typedef struct {
+	uint32_t side;
+	float first;
+	float cell;
+	float *values;
+} Grid;
+// The cell's value at a place, -9999 where the grid has none.
+float grid_at(const Grid *grid, float x, float z);
+
+// One of OpenStreetMap's ways, or a place of its own: its corners in the world, and its tags as OpenStreetMap
+// wrote them.
+typedef struct {
+	int64_t id;
+	uint32_t first;
+	uint32_t count;
+	// An outline, its last corner joined to its first (and not held twice).
+	bool closed;
+	float low[2];
+	float high[2];
+	float middle[2];
+	float area;
+	Json tags;
+} Way;
+
+enum { SURVEY_BORDER_MAX = 64 };
+
+typedef struct {
+	double lat, lon, lat_metres, lon_metres;
+	float half;
+	// The highest thing in each cell, metres over the sea: fine near the middle, coarser round about. The bare ground.
+	Grid top_near, top_far, ground;
+	float ground_low, ground_high;
+	// Photographs from the air, and the same with near infrared for red, red for green and green for blue.
+	Picture photo_near, plants_near, photo_far, plants_far;
+	float photo_near_reach;
+	Way *ways;
+	uint32_t way_count;
+	float (*points)[2];
+	uint32_t point_count;
+	Way *spots;
+	uint32_t spot_count;
+	// The edge of the ground a player may be on (tools/map/border.txt).
+	float border[SURVEY_BORDER_MAX][2];
+	uint32_t border_count;
+} Survey;
+extern Survey survey;
+
+void survey_load(const char *folder, const char *osm, const char *border);
+// A place in the world from its latitude and longitude.
+void survey_place(double lat, double lon, float *x, float *z);
+// The bare ground's height at a place, metres over the sea.
+float survey_ground(float x, float z);
+// How high the highest thing at a place stands over the ground: 0 on open ground.
+float survey_top(float x, float z);
+// The photograph's colour at a place, and how much of a plant is there, 0 to 1.
+void survey_colour(float x, float z, float rgb[3]);
+float survey_plants(float x, float z);
+bool survey_inside(float x, float z);
+// How far inside the border a place is, less than 0 outside it.
+float survey_border_distance(float x, float z);
+bool way_tag(const Way *way, const char *name, char *text, size_t room);
+bool way_is(const Way *way, const char *name, const char *value);
+float way_number(const Way *way, const char *name, float otherwise);
+bool way_holds(const Way *way, float x, float z);
+// Two pictures of the survey from straight above: preview_survey_shape.jpg and preview_survey_photo.jpg.
+void survey_preview(const char *folder);
 
 // Previews (bake_preview.c)
 

@@ -1,0 +1,18 @@
+# The edge of the ground a player may be on: the black line the user drew on a picture of the block (2026-12-28),
+# corner by corner, clockwise from the north-west, as degrees of latitude and longitude. It runs along the far kerbs
+# of Vegas Valley Drive, South Lamb Boulevard, East Desert Inn Road, Boulder Highway and South Sandhill Road, so
+# those streets are all inside it. The picture was 0.42 m a pixel and stood square to north; its pixel (1559, 110),
+# where Lamb's middle crosses Vegas Valley's, is 36.13696, -115.08285. The edge along Boulder Highway is 18 m
+# further out than the line as measured, which fell on the highway's near lanes.
+36.137066 -115.088778
+36.137066 -115.082658
+36.133970 -115.082696
+36.131358 -115.082752
+36.130942 -115.082845
+36.130601 -115.083126
+36.130374 -115.083499
+36.130257 -115.084396
+36.135026 -115.089722
+36.135559 -115.089689
+36.135968 -115.089750
+36.136676 -115.089245
