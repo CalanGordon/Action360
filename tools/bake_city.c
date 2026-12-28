@@ -1270,6 +1270,66 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 			high[k] = near[count / 2];
 		}
 	}
+	// A wall runs straight, but the scan's edge of one wavers by a cell or two, where a tree leans over the roof or
+	// the near infrared takes a roof for leaves. Where many cells' edges fall along one line of the building's own
+	// axes, that line is a wall, and every edge within two cells of it goes onto it.
+	for (uint32_t pass = 0; pass < 3 && !way; pass++) {
+		const bool across = pass != 1;
+		const uint32_t lines = across ? nu : nv, runs = across ? nv : nu;
+		const size_t step = across ? 1 : nu, run_step = across ? nu : 1;
+		uint32_t *const tally = need(((size_t)lines + 1) * sizeof tally[0]);
+		uint32_t *const sums = need(((size_t)lines + 1) * sizeof sums[0]);
+		uint8_t *const wall = need((size_t)lines + 1);
+		// An edge at line n lies between cell n - 1 and cell n of its run.
+		for (uint32_t run = 0; run < runs; run++)
+			for (uint32_t line = 1; line < lines; line++)
+				tally[line] += in[run * run_step + (line - 1) * step] != in[run * run_step + line * step];
+		for (uint32_t line = 1; line < lines; line++)
+			sums[line] = tally[line - 1] + tally[line] + (line + 1 < lines ? tally[line + 1] : 0);
+		for (uint32_t line = 1; line < lines; line++) {
+			// Six cells at the least: a wall askew to the axes crosses each line once, and is no line's wall.
+			bool most = sums[line] >= 6 && tally[line] > 0;
+			for (int32_t d = -2; d <= 2 && most; d++) {
+				const int32_t other = (int32_t)line + d;
+				if (d && other >= 1 && other < (int32_t)lines)
+					most = d < 0 ? sums[other] < sums[line] : sums[other] <= sums[line];
+			}
+			wall[line] = most;
+		}
+		uint8_t *const was = need(lines);
+		for (uint32_t run = 0; run < runs; run++) {
+			for (uint32_t line = 0; line < lines; line++)
+				was[line] = in[run * run_step + line * step];
+			for (uint32_t line = 1; line < lines; line++) {
+				if (was[line - 1] == was[line] || wall[line])
+					continue;
+				// The nearest wall, the nearer of two first.
+				int32_t to = -1;
+				for (int32_t d = 1; d <= 2 && to < 0; d++) {
+					if ((int32_t)line - d >= 1 && wall[line - d])
+						to = (int32_t)line - d;
+					else if (line + d < lines && wall[line + d])
+						to = (int32_t)(line + d);
+				}
+				if (to < 0)
+					continue;
+				// The cells between take after the cell on the edge's other side from the wall.
+				const uint32_t from = to > (int32_t)line ? line - 1 : line;
+				const uint32_t first = to > (int32_t)line ? line : (uint32_t)to;
+				const uint32_t last = to > (int32_t)line ? (uint32_t)to - 1 : line - 1;
+				for (uint32_t n = first; n <= last; n++) {
+					const size_t k = run * run_step + n * step;
+					in[k] = was[from];
+					high[k] = high[run * run_step + from * step];
+				}
+			}
+		}
+		free(was);
+		free(wall);
+		free(sums);
+		free(tally);
+	}
+
 	// Cells whose heights run on into each other are one roof; a step of a metre parts two.
 	for (uint32_t j = 0; j < nv; j++) {
 		for (uint32_t i = 0; i < nu; i++) {
@@ -1549,52 +1609,6 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 		}
 		free(ring);
 	}
-	// The cells say where the building's edge is to within one of themselves; the scan says it finer. Each corner on
-	// the edge that no outline placed goes out or in along the way from the building's cells round it to the open
-	// ones, to the last place the scan still finds the building standing.
-	if (!into) {
-		for (uint32_t j = 0; j < cv; j++) {
-			for (uint32_t i = 0; i < cu; i++) {
-				const size_t q = (size_t)j * cu + i;
-				if (on_edge[q] != 1)
-					continue;
-				float in_u = 0.0f, in_v = 0.0f, out_u = 0.0f, out_v = 0.0f, roof = 0.0f;
-				uint32_t ins = 0, outs = 0;
-				for (uint32_t n = 0; n < 4; n++) {
-					const int32_t pi = (int32_t)i - 1 + (int32_t)(n % 2), pj = (int32_t)j - 1 + (int32_t)(n / 2);
-					const bool held = pi >= 0 && pj >= 0 && pi < (int32_t)nu && pj < (int32_t)nv && in[(size_t)pj * nu + pi];
-					if (held) {
-						in_u += (float)pi;
-						in_v += (float)pj;
-						roof = fmaxf(roof, high[(size_t)pj * nu + pi]);
-						ins++;
-					} else {
-						out_u += (float)pi;
-						out_v += (float)pj;
-						outs++;
-					}
-				}
-				if (!ins || !outs)
-					continue;
-				float du = out_u / (float)outs - in_u / (float)ins, dv = out_v / (float)outs - in_v / (float)ins;
-				const float length = hypotf(du, dv);
-				if (length < 0.01f)
-					continue;
-				du /= length;
-				dv /= length;
-				const float standing = fmaxf(2.0f, roof * 0.5f);
-				for (float t = 0.6f * c; t >= -0.6f * c; t -= 0.1f) {
-					float x, z;
-					lot_world(lot, corner[q][0] + du * t, corner[q][1] + dv * t, &x, &z);
-					if (survey_top(x, z) >= standing) {
-						corner[q][0] += du * (t + 0.05f);
-						corner[q][1] += dv * (t + 0.05f);
-						break;
-					}
-				}
-			}
-		}
-	}
 	// An edge that runs askew to the cells comes out as steps. Where an edge turns and turns again at the next
 	// corner, each corner goes a quarter of the way to its two neighbours along the edge, which lays a run of steps
 	// out straight; a true corner, with a straight run on both sides, stays where it is.
@@ -1629,13 +1643,12 @@ static void levels_build(const Lot *lot, bool open, Mesh *into, float coarse)
 		float (*const moved)[2] = need(corners * sizeof moved[0]);
 		memcpy(moved, corner, corners * sizeof moved[0]);
 		for (size_t q = 0; q < corners; q++) {
-			if (!turns[q] || on_edge[q] == 2)
+			if (turns[q] != 2 || on_edge[q] == 2)
 				continue;
 			const int32_t p = links[q][0], n = links[q][1];
 			if (p < 0 || n < 0 || p >= (int32_t)corners || n >= (int32_t)corners)
 				continue;
-			// A corner on a straight run only evens out what the scan moved; one at a turn moves if the next turns too.
-			if (turns[q] == 1 ? into != NULL || !turns[p] || !turns[n] : turns[p] != 2 && turns[n] != 2)
+			if (turns[p] != 2 && turns[n] != 2)
 				continue;
 			moved[q][0] = (corner[p][0] + 2.0f * corner[q][0] + corner[n][0]) * 0.25f;
 			moved[q][1] = (corner[p][1] + 2.0f * corner[q][1] + corner[n][1]) * 0.25f;
@@ -2134,11 +2147,13 @@ static void buildings_build(void)
 					town[k - TOWN] != label || town[k + TOWN] != label)
 					continue;
 				const float x = first + (float)i + 0.5f, z = first + (float)j + 0.5f;
+				// A cell is rough if it stands a third of a metre off its four neighbours' average: most of a tree's are,
+				// and of a building only those along a step of its roof.
 				rough += fabs((double)survey_top(x, z) - 0.25 * ((double)survey_top(x - 1.0f, z) + survey_top(x + 1.0f, z) +
-					survey_top(x, z - 1.0f) + survey_top(x, z + 1.0f)));
+					survey_top(x, z - 1.0f) + survey_top(x, z + 1.0f))) > 0.3 ? 1.0 : 0.0;
 				rough_count++;
 			}
-			if (!rough_count || rough / (double)rough_count > 0.45) {
+			if (!rough_count || rough / (double)rough_count > 0.5) {
 				for (uint32_t n = 0; n < count; n++)
 					town[stack[n]] = 0;
 				rough_left++;
