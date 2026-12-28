@@ -1203,7 +1203,6 @@ static uint32_t plan_count;
 
 static void house_place(const Lot *lot)
 {
-	const Way *const way = lot->way;
 	float wide = lot->hi_u - lot->lo_u, deep = lot->hi_v - lot->lo_v;
 	wide = wide < 6.0f ? 6.0f : wide > 30.0f ? 30.0f : wide;
 	deep = deep < 5.0f ? 5.0f : deep > 16.0f ? 16.0f : deep;
