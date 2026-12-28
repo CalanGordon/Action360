@@ -51,18 +51,30 @@ enum {
 	// The Guide's first opening held a frame up 2.7 s (xsdk:docs/HARDWARE.md, "The Guide, milestone 37").
 	BEGIN_TIMEOUT_MS = 5000,
 	FENCE_TIMEOUT_MS = 2000,
+	GPU_DONE_TIMEOUT_US = 200000,
 	MAX_WIDTH = 1280,
 	MAX_HEIGHT = 720,
 	CONTROLLERS = 4,
 	// Frames 1 to CHECK_VIEWS are the checks' own: plain views the app reads back. Frame 0 lands on whatever eDRAM
 	// held. The first two look down on the map from high over its middle, the third along the ground, the fourth at
-	// the sky, and the last at the sky with one puff of smoke before it.
-	CHECK_VIEWS = 5,
+	// the sky, and the rest are of one puff of smoke each: before the sky at the screen's size; before the sky up
+	// and to the left, drawn small first; from above, far under the ground; from above at a slant, half in the
+	// ground; and the last two again at the screen's size.
+	CHECK_VIEWS = 10,
 	VIEW_DOWN = 0,
 	VIEW_DOWN_AGAIN = 1,
 	VIEW_STREET = 2,
 	VIEW_SKY = 3,
 	VIEW_SMOKE = 4,
+	VIEW_SMOKE_SMALL = 5,
+	VIEW_SMOKE_SUNK = 6,
+	VIEW_SMOKE_HALF = 7,
+	VIEW_SMOKE_SUNK_FULL = 8,
+	VIEW_SMOKE_HALF_FULL = 9,
+	// Every so many frames the GPU is waited for, before the frame's draws, after all but the smoke and after the
+	// smoke, to learn what each took of it. The wait can cost that frame a refresh, so it is rare, and the frame is
+	// not counted among the slow.
+	TIME_EVERY_FRAMES = 240,
 	TEXT_MAX = 160,
 	LOG_EVERY_FRAMES = 900,
 	// A held D-pad repeats after this many frames, then every few.
@@ -134,6 +146,8 @@ static const float FIRE_SECONDS = 50.0f;
 static const float CHECK_PUFF_AWAY = 12.0f;
 static const float CHECK_PUFF_SIZE = 6.0f;
 static const float CHECK_HEIGHT = 420.0f;
+// The slant the check of a puff half in the ground looks down at, radians below level.
+static const float CHECK_SLANT = 0.6f;
 static const char SCENE_PATH[] = "game:/scene.bin";
 
 typedef struct {
@@ -180,6 +194,12 @@ typedef struct {
 	uint32_t puffs;
 	uint32_t cover;
 	uint32_t most_cover;
+	// Frames whose smoke was drawn small first; frames the GPU was timed on, and what it then took for all but the
+	// smoke and for the smoke.
+	uint32_t small_frames;
+	uint32_t timed;
+	uint64_t gpu_scene_us;
+	uint64_t gpu_smoke_us;
 	uint32_t missed_before;
 } Run;
 
@@ -365,7 +385,53 @@ static void draw_text(const Player *player, const Tank *tank, uint32_t height, f
 		draw_line(40, (int32_t)height - 74, 1, line);
 	}
 	draw_line(40, (int32_t)height - 50, 1,
-		"D-pad left/right: near radius   D-pad up/down: blend   X: show the land's levels   Start: hide this   Back: end");
+		"D-pad left/right: near radius   D-pad up/down: blend   X: show the land's levels   Right bumper: smoke at half size"
+		"   Start: hide this   Back: end");
+}
+
+// Whether what the checks saw of smoke drawn small first was right: if so it is drawn that way from then on.
+static bool smoke_small_right = true;
+
+// Waits until the GPU has done all it has been given, and says when that was.
+static uint64_t gpu_done(void)
+{
+	const uint32_t fence = xsdk_gpu_fence();
+	const uint64_t start = now_us();
+	uint64_t now = start;
+	while (!xsdk_gpu_fence_done(fence) && now - start < GPU_DONE_TIMEOUT_US)
+		now = now_us();
+	return now;
+}
+
+// The one puff a smoke check's view is of, in the air alone. Before the sky it is before the eye, in the middle or
+// up and to the left. From above it is far under the ground, or where the middle of the view meets the ground: it
+// is past the radii there, where one puff is drawn for four at twice its size, so it shows twice as large as it is
+// put in.
+static void check_puff(Smoke *smoke, const GroundView *view, uint32_t which)
+{
+	static const float pale[3] = { 0.86f, 0.86f, 0.84f };
+	const Vec3 right = vec3_normalize(view->right);
+	const Vec3 up = vec3_normalize(view->up);
+	smoke_start(smoke, vec3(0.0f, 0.0f, 0.0f), NULL, NULL);
+	switch (which) {
+	case VIEW_SMOKE_SMALL:
+		smoke_puff(smoke,
+			vec3_add(vec3_add(view->eye, vec3_scale(view->forward, CHECK_PUFF_AWAY)),
+				vec3_add(vec3_scale(right, -4.0f), vec3_scale(up, 2.5f))),
+			CHECK_PUFF_SIZE, pale);
+		break;
+	case VIEW_SMOKE_SUNK:
+	case VIEW_SMOKE_SUNK_FULL:
+		smoke_puff(smoke, vec3_add(view->eye, vec3_scale(view->forward, CHECK_HEIGHT * 1.5f)), CHECK_HEIGHT * 0.15f, pale);
+		break;
+	case VIEW_SMOKE_HALF:
+	case VIEW_SMOKE_HALF_FULL:
+		smoke_puff(smoke, vec3_add(view->eye, vec3_scale(view->forward, CHECK_HEIGHT / sinf(CHECK_SLANT))), 200.0f, pale);
+		break;
+	default:
+		smoke_puff(smoke, vec3_add(view->eye, vec3_scale(view->forward, CHECK_PUFF_AWAY)), CHECK_PUFF_SIZE, pale);
+		break;
+	}
 }
 
 // The view a check frame takes: fixed, so a run can be told from the last.
@@ -376,10 +442,19 @@ static void check_camera(const Scene *scene, uint32_t view, Vec3 *eye, float *ya
 	switch (view) {
 	case VIEW_DOWN:
 	case VIEW_DOWN_AGAIN:
+	case VIEW_SMOKE_SUNK:
+	case VIEW_SMOKE_SUNK_FULL:
 		// High over the middle of the map, looking down on its roofs.
 		*eye = vec3(header->start[0], header->start[1] + CHECK_HEIGHT, header->start[2]);
 		*yaw = 0.0f;
 		*pitch = -1.4f;
+		break;
+	case VIEW_SMOKE_HALF:
+	case VIEW_SMOKE_HALF_FULL:
+		// From as high, at a slant: the ground is far off at the top of the screen and nearer at the bottom.
+		*eye = vec3(header->start[0], header->start[1] + CHECK_HEIGHT, header->start[2]);
+		*yaw = 0.0f;
+		*pitch = -CHECK_SLANT;
 		break;
 	case VIEW_STREET:
 		// Over the tank, looking along the ground.
@@ -411,9 +486,13 @@ static void log_run(Run *run)
 			(unsigned)(run->draw_us / run->frames), (unsigned)(stats.missed - run->missed_before));
 		if (run->puffs)
 			xsdk_log_write("run: of smoke, a frame drew %u puffs that covered the screen %.2f times over between them, %.2f at"
-						   " the most",
+						   " the most; %u of the frames drew it small first",
 				(unsigned)(run->puffs / run->frames), (double)run->cover / (double)run->frames / 100.0,
-				(double)run->most_cover / 100.0);
+				(double)run->most_cover / 100.0, (unsigned)run->small_frames);
+		if (run->timed)
+			xsdk_log_write("run: on the %u frames it was waited for, the GPU was done with all but the smoke %u us after the"
+						   " first of their draws, and with the smoke %u us after that",
+				(unsigned)run->timed, (unsigned)(run->gpu_scene_us / run->timed), (unsigned)(run->gpu_smoke_us / run->timed));
 	}
 	*run = (Run){ .missed_before = stats.missed };
 }
@@ -685,9 +764,12 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 	memset(alight, 0, sizeof alight);
 	smoke_start(&smoke, vec3(WIND_X, 0.0f, WIND_Z), land_height, (void *)world);
 	smoke_start(&check_smoke, vec3(0.0f, 0.0f, 0.0f), NULL, NULL);
-	const bool smoking = smoke_draw_open(&smoke_drawing);
+	const bool smoking = smoke_draw_open(&smoke_drawing, width, height);
 	check("app: the smoke's shaders and its memory on the GPU were made", smoking);
 	float smoke_reload = 0.0f;
+	// Whether the smoke is drawn small first and laid over, at a quarter of the cost: once the checks have seen it
+	// drawn so and right. The right bumper turns it off and on.
+	bool small_smoke = false;
 	uint32_t bursts = 0;
 	uint32_t screens = 0;
 	uint32_t fires = 0;
@@ -699,6 +781,8 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 	uint32_t rammed = 0;
 	uint32_t judged_frames = 0;
 	uint32_t judged_slow = 0;
+	// Whether the frame before waited for the GPU to time it.
+	bool timed_before = false;
 	check_selection(world, &player, player.eye, aspect);
 	Run all = { 0 };
 	Run lately = { 0 };
@@ -772,6 +856,11 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 				smoke_reload = SMOKE_RELOAD_SECONDS;
 				screens++;
 			}
+			// The right bumper: the smoke drawn small first, or at the screen's size, to see and to time each.
+			if ((pad.pressed & INPUT_GAMEPAD_RIGHT_SHOULDER) && smoke_draw_can_small(&smoke_drawing)) {
+				small_smoke = !small_smoke;
+				xsdk_log_write("app: the right bumper: smoke is now drawn %s", small_smoke ? "small first" : "at the screen's size");
+			}
 			rammed += ram(&tank, scene, &wreck);
 			// What has lost its hold falls, the wreckage moves, and what went this frame leaves the picture.
 			wreck_step(&wreck, seconds);
@@ -815,6 +904,7 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 				}
 			}
 			smoke_step(&smoke, seconds);
+			smoke_shade(&smoke, vec3(scene->header->sun[0], scene->header->sun[1], scene->header->sun[2]), SMOKE_SHADE_PAIRS);
 			// The border: whoever is past it, the tank or the eye that flies, has ten seconds to come back.
 			const Vec3 at = player.flying ? player.eye : tank.at;
 			const bool inside = world_inside(header->border, header->border_count, at.x, at.z);
@@ -866,6 +956,14 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 		}
 		// A resolve leaves no target behind, so each frame sets it again; the draws set the rest.
 		xsdk_gpu_set_target(width, height);
+		// On a frame that is timed, the GPU first finishes what it had.
+		const bool timing = playing && frame % TIME_EVERY_FRAMES == 0;
+		const bool slow = frame_us > SLOW_FRAME_US && !timed_before;
+		timed_before = timing;
+		const uint64_t timed_from = timing ? gpu_done() : 0;
+		uint64_t timed_scene = 0;
+		uint64_t timed_smoke = 0;
+		bool drew_small = false;
 		uint32_t land_triangles = 0;
 		SceneCount drawn = { 0 };
 		SmokeDrawn smoked = { 0 };
@@ -887,14 +985,20 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 				drawn.draws += wreckage.draws;
 				drawn.triangles += wreckage.triangles;
 			}
-			// The smoke last, over everything. The last check's view is of one puff alone, before the eye.
+			if (timing)
+				timed_scene = gpu_done();
+			// The smoke last, over everything. The last checks' views are each of one puff alone: the first at the screen's
+			// size, the rest small first where that can be done.
 			if (!checking) {
-				smoked = smoke_draw(&smoke_drawing, scene, &view, &smoke);
-			} else if (frame - 1 == VIEW_SMOKE) {
-				static const float pale[3] = { 0.86f, 0.86f, 0.84f };
-				smoke_puff(&check_smoke, vec3_add(view.eye, vec3_scale(view.forward, CHECK_PUFF_AWAY)), CHECK_PUFF_SIZE, pale);
-				smoked = smoke_draw(&smoke_drawing, scene, &view, &check_smoke);
+				smoked = smoke_draw(&smoke_drawing, scene, &view, &smoke, small_smoke);
+				drew_small = smoked.small;
+			} else if (frame - 1 >= VIEW_SMOKE) {
+				check_puff(&check_smoke, &view, frame - 1);
+				smoked = smoke_draw(&smoke_drawing, scene, &view, &check_smoke,
+					frame - 1 > VIEW_SMOKE && frame - 1 < VIEW_SMOKE_SUNK_FULL && smoke_draw_can_small(&smoke_drawing));
 			}
+			if (timing)
+				timed_smoke = gpu_done();
 			scene_end(scene);
 		}
 		if (out_seconds > 0.0f && !checking)
@@ -909,13 +1013,17 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 		xsdk_gpu_resolve(address, width, height, frame < CHECK_VIEWS ? CHECK_CLEAR_ARGB : ground_horizon_argb);
 		if (checking)
 			check_view(scene, address, width, height, frame - 1, pieces, whole_pieces, drawn, smoked);
+		if (frame == CHECK_VIEWS) {
+			small_smoke = smoke_draw_can_small(&smoke_drawing) && smoke_small_right;
+			xsdk_log_write("app: smoke is drawn %s", small_smoke ? "small first, then laid over the screen" : "at the screen's size");
+		}
 		xsdk_present_end();
 
 		if (playing) {
 			Run *const runs[2] = { &all, &lately };
 			for (uint32_t i = 0; i < 2; i++) {
 				runs[i]->frames++;
-				runs[i]->slow_frames += frame_us > SLOW_FRAME_US;
+				runs[i]->slow_frames += slow;
 				runs[i]->frame_us += frame_us;
 				runs[i]->longest_us = frame_us > runs[i]->longest_us ? frame_us : runs[i]->longest_us;
 				runs[i]->select_us += select_us;
@@ -928,12 +1036,18 @@ static void run(const Ground *ground, Scene *scene, const World *world, uint32_t
 				runs[i]->puffs += smoked.puffs;
 				runs[i]->cover += smoked.cover;
 				runs[i]->most_cover = smoked.cover > runs[i]->most_cover ? smoked.cover : runs[i]->most_cover;
+				runs[i]->small_frames += drew_small;
+				if (timing) {
+					runs[i]->timed++;
+					runs[i]->gpu_scene_us += timed_scene - timed_from;
+					runs[i]->gpu_smoke_us += timed_smoke - timed_scene;
+				}
 			}
 			most_puffs = smoked.puffs > most_puffs ? smoked.puffs : most_puffs;
 			// The speed is judged at the radii the app starts with: turned up, they are the player's to pay for.
 			if (player.near_radius == NEAR_RADIUS && player.blend == BLEND) {
 				judged_frames++;
-				judged_slow += frame_us > SLOW_FRAME_US;
+				judged_slow += slow;
 			}
 			window_us += frame_us;
 			// The text's numbers change twice a second, not every frame, so they can be read.
@@ -1130,6 +1244,10 @@ static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t 
 	uint32_t other_pixels = 0;
 	// Those of neither that lie about the middle of the screen: a quarter in from each side, a tenth from top and bottom.
 	uint32_t middle_other = 0;
+	// Those in the top half of the screen; and those up and to the left: in its left half but for its first eighth, and
+	// its top three fifths.
+	uint32_t upper_other = 0;
+	uint32_t corner_other = 0;
 	uint32_t holes = 0;
 	uint32_t ground_columns = 0;
 	uint32_t first_hole_x = 0;
@@ -1152,6 +1270,8 @@ static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t 
 			thing_pixels += thing;
 			if (!land && !thing && !clear) {
 				middle_other += x >= width / 4 && x < width * 3 / 4 && y >= height / 10 && y < height * 9 / 10;
+				upper_other += y < height / 2;
+				corner_other += x >= width / 8 && x < width / 2 && y < height * 3 / 5;
 				if (!other_pixels++)
 					first_other = pixel;
 			}
@@ -1175,6 +1295,10 @@ static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t 
 		xsdk_log_write("app: the first pixel of none of the plain colours held %08X", (unsigned)first_other);
 	const uint32_t all_pixels = width * height;
 	char name[TEXT_MAX];
+	// How the view's smoke was drawn, whether it came out right, and how many pixels the first puff took.
+	const char *const how = smoked.small ? "small first" : "at the screen's size";
+	static uint32_t puff_pixels;
+	bool right = true;
 	switch (view) {
 	case VIEW_DOWN:
 		// Not a check that can fail: it finds which way round the console takes a face.
@@ -1198,22 +1322,66 @@ static void check_view(Scene *scene, uint32_t address, uint32_t width, uint32_t 
 		check("app: the view draws fewer pieces of land than lie about the eye", pieces > 0 && pieces < whole_pieces);
 		break;
 	case VIEW_SMOKE: {
-		// One pale puff before the eye, over a clear sky: this is the first the GPU is asked to blend, to take corners the
-		// CPU wrote that frame, and to light a cloud by its six pictures.
+		// One pale puff before the eye, over a clear sky, drawn at the screen's size: the GPU is asked to blend, to take
+		// corners the CPU wrote that frame, to light a cloud by its six pictures, and to read the frame's depth.
 		const uint32_t middle = got ? __builtin_bswap32(frame_pixels[height / 2 * width + width / 2]) : 0;
 		xsdk_log_write("app: of smoke the view drew %u puffs, covering %u hundredths of the screen: %u pixels of them, %u"
 					   " about the middle, and the middle one held %08X",
 			(unsigned)smoked.puffs, (unsigned)smoked.cover, (unsigned)other_pixels, (unsigned)middle_other, (unsigned)middle);
 		check("app: a puff of smoke before the eye shows about the middle of the screen and nowhere else",
-			got && smoked.puffs == 1 && other_pixels > all_pixels / 50 && other_pixels < all_pixels / 4 &&
+			got && smoked.puffs == 1 && !smoked.small && other_pixels > all_pixels / 50 && other_pixels < all_pixels / 4 &&
 				middle_other == other_pixels && land_pixels == 0 && thing_pixels == 0);
 		check("app: the puff is lit, and hides the sky where it is thickest",
 			(middle >> 16 & 0xFF) > 0x50 && (middle >> 8 & 0xFF) > 0x50 && (middle & 0xFF) > 0x50);
+		puff_pixels = other_pixels;
 		break;
 	}
+	case VIEW_SMOKE_SMALL: {
+		// The same puff up and to the left of the middle, drawn small first and laid over the screen where that can be
+		// done: it must land where it was drawn for, the right way up, and be as large.
+		const uint32_t there = got ? __builtin_bswap32(frame_pixels[height * 3 / 10 * width + width * 8 / 25]) : 0;
+		xsdk_log_write("app: of smoke drawn %s the view drew %u puffs: %u pixels of them, %u up and to the left, against"
+					   " %u at the screen's size, and the one at its middle held %08X",
+			how, (unsigned)smoked.puffs, (unsigned)other_pixels, (unsigned)corner_other, (unsigned)puff_pixels,
+			(unsigned)there);
+		const bool placed = got && smoked.puffs == 1 && other_pixels > all_pixels / 50 && other_pixels < all_pixels / 4 &&
+			corner_other == other_pixels && land_pixels == 0 && thing_pixels == 0;
+		const bool sized = other_pixels * 5 > puff_pixels * 4 && other_pixels * 4 < puff_pixels * 5;
+		const bool lit = (there >> 16 & 0xFF) > 0x50 && (there >> 8 & 0xFF) > 0x50 && (there & 0xFF) > 0x50;
+		(void)snprintf(name, sizeof name, "app: a puff drawn %s shows up and to the left of the middle and nowhere else", how);
+		check(name, placed);
+		(void)snprintf(name, sizeof name, "app: drawn %s the puff is lit, and as large as at the screen's size", how);
+		check(name, sized && lit);
+		right = placed && sized && lit;
+		break;
+	}
+	case VIEW_SMOKE_SUNK:
+	case VIEW_SMOKE_SUNK_FULL:
+		// A puff far under the ground, seen from above: the ground's depth must hide all of it.
+		(void)snprintf(name, sizeof name, "app: a puff under the ground, drawn %s, shows nowhere", how);
+		right = got && smoked.puffs == 1 && other_pixels == 0 && land_pixels + thing_pixels == all_pixels;
+		check(name, right);
+		break;
+	case VIEW_SMOKE_HALF:
+	case VIEW_SMOKE_HALF_FULL:
+		// A puff with its middle in the ground, seen from above at a slant: the ground comes forward through it down
+		// the screen, so its top shows and its bottom is gone, with no line between them. The frame's depth read
+		// upside down would show the bottom instead.
+		xsdk_log_write("app: of a puff half in the ground, drawn %s, the view drew %u pixels: %u in the top half of the"
+					   " screen and %u in the bottom, %u of them about the middle",
+			how, (unsigned)other_pixels, (unsigned)upper_other, (unsigned)(other_pixels - upper_other),
+			(unsigned)middle_other);
+		(void)snprintf(name, sizeof name, "app: a puff half in the ground, drawn %s, shows above where it meets the ground", how);
+		right = got && smoked.puffs == 1 && upper_other > all_pixels / 200 && middle_other == other_pixels &&
+			upper_other > 2 * (other_pixels - upper_other);
+		check(name, right);
+		break;
 	default:
 		check("app: a view of the sky alone shows no ground and nothing standing",
 			got && land_pixels == 0 && thing_pixels == 0 && other_pixels == 0);
 		break;
 	}
+	// Smoke that came out wrong drawn small first is drawn at the screen's size from then on.
+	if (smoked.small && !right)
+		smoke_small_right = false;
 }

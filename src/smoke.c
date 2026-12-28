@@ -85,6 +85,8 @@ static SmokePuff *puff_new(Smoke *smoke)
 	chosen->grow_slows = 0.35f;
 	chosen->clear = 0.3f;
 	chosen->whole = 1.0f;
+	// Not yet worked out.
+	chosen->lit = -1.0f;
 	chosen->glow_fade = 6.0f;
 	chosen->life = 1.0f;
 	return chosen;
@@ -381,17 +383,100 @@ uint32_t smoke_count(const Smoke *smoke)
 	return count;
 }
 
-// How much a puff hides: it comes up quickly, thins as it grows, and goes over the last part of its time.
-static float puff_alpha(const SmokePuff *puff)
+// How deep a puff's smoke is to look through, through its middle, as it now is: it comes up quickly, thins as it
+// grows, and goes over the last part of its time.
+static float puff_deep(const SmokePuff *puff)
 {
 	const float in = puff->age < puff->rise ? puff->age / puff->rise : 1.0f;
 	const float left = (puff->life - puff->age) / (0.45f * puff->life);
 	const float out = left < 1.0f ? left * left : 1.0f;
-	// The same smoke over more ground: how deep it is to look through falls by the square of how far across it is.
+	// The same smoke over more ground: how deep it is falls by the square of how far across it is.
 	const float ratio = puff->size_made / puff->size;
-	const float deep = puff->thick * ratio * ratio;
+	return puff->thick * ratio * ratio * in * out;
+}
+
+// How far from a puff's middle it stops the light, as a share of its size: its picture's cloud is that wide.
+static const float SHADE_REACH = 0.4f;
+// How much of a depth of smoke the sun's light loses in it, light scattered aside in smoke mostly finding its way on;
+// and the least that reaches anywhere in a cloud, by being scattered about it.
+static const float SHADE_TAKES = 0.55f;
+static const float SHADE_FLOOR = 0.1f;
+
+// What each puff in the air is to the light: where, how wide (as 1 over its reach, and over that squared), how deep,
+// and which puff it is.
+static float shade_places[SMOKE_PUFFS][3];
+static float shade_near[SMOKE_PUFFS];
+static float shade_narrow[SMOKE_PUFFS];
+static float shade_deeps[SMOKE_PUFFS];
+static uint16_t shade_which[SMOKE_PUFFS];
+
+// How much of the sun's light reaches the nth of count puffs through the others.
+static float shade_reaching(uint32_t n, uint32_t count, Vec3 to_sun)
+{
+	const float x = shade_places[n][0], y = shade_places[n][1], z = shade_places[n][2];
+	float in_way = 0.0f;
+	for (uint32_t m = 0; m < count; m++) {
+		const float dx = shade_places[m][0] - x, dy = shade_places[m][1] - y, dz = shade_places[m][2] - z;
+		// How far toward the sun the other is, and how far off the line to it.
+		const float along = dx * to_sun.x + dy * to_sun.y + dz * to_sun.z;
+		if (along <= 0.0f)
+			continue;
+		const float share = 1.0f - (dx * dx + dy * dy + dz * dz - along * along) * shade_narrow[m];
+		if (share <= 0.0f)
+			continue;
+		// One that all but shares its place is its own smoke as much as its shadow.
+		const float apart = along * shade_near[m];
+		in_way += shade_deeps[m] * share * (apart < 1.0f ? apart : 1.0f);
+	}
+	const float through = in_way * SHADE_TAKES;
+	// e to the power of less it, near enough.
+	return SHADE_FLOOR + (1.0f - SHADE_FLOOR) / (1.0f + through + 0.5f * through * through);
+}
+
+void smoke_shade(Smoke *smoke, Vec3 to_sun, uint32_t pairs)
+{
+	uint32_t count = 0;
+	for (uint32_t i = 0; i < SMOKE_PUFFS; i++) {
+		const SmokePuff *const puff = &smoke->puffs[i];
+		if (!puff->live)
+			continue;
+		const float reach = puff->size * SHADE_REACH;
+		shade_places[count][0] = puff->at.x;
+		shade_places[count][1] = puff->at.y;
+		shade_places[count][2] = puff->at.z;
+		shade_near[count] = 1.0f / reach;
+		shade_narrow[count] = 1.0f / (reach * reach);
+		shade_deeps[count] = puff_deep(puff);
+		shade_which[count] = (uint16_t)i;
+		count++;
+	}
+	if (!count)
+		return;
+	// The new puffs, each at once: one that came out lit and then darkened would flicker.
+	for (uint32_t n = 0; n < count; n++) {
+		SmokePuff *const puff = &smoke->puffs[shade_which[n]];
+		if (puff->lit < 0.0f)
+			puff->lit = shade_reaching(n, count, to_sun);
+	}
+	// Then as many of them all as the pairs allowed pay for, taking up where the last call left off, each going half
+	// the way to what it now should be.
+	uint32_t turns = pairs / count;
+	turns = turns < 1 ? 1 : turns > count ? count : turns;
+	const uint32_t first = smoke->shade_next % count;
+	smoke->shade_next = (first + turns) % count;
+	for (uint32_t turn = 0; turn < turns; turn++) {
+		const uint32_t n = (first + turn) % count;
+		SmokePuff *const puff = &smoke->puffs[shade_which[n]];
+		puff->lit += (shade_reaching(n, count, to_sun) - puff->lit) * 0.5f;
+	}
+}
+
+// How much a puff hides, through its middle.
+static float puff_alpha(const SmokePuff *puff)
+{
+	const float deep = puff_deep(puff);
 	// What gets through that depth is e to the power of less it, near enough.
-	const float alpha = (1.0f - 1.0f / (1.0f + deep + 0.5f * deep * deep)) * in * out;
+	const float alpha = 1.0f - 1.0f / (1.0f + deep + 0.5f * deep * deep);
 	return alpha > 0.96f ? 0.96f : alpha;
 }
 
@@ -463,7 +548,9 @@ uint32_t smoke_sprites(const Smoke *smoke, Vec3 eye, Vec3 forward, float near_ra
 			alpha = 1.0f - powf(1.0f - alpha, many);
 			alpha = alpha > 0.985f ? 0.985f : alpha;
 		}
-		alpha *= clamp01((depth - EYE_NEAR) / EYE_FADE);
+		// A large puff goes over more of the way to the eye than a small one.
+		const float fade = puff->size * 0.25f > EYE_FADE ? puff->size * 0.25f : EYE_FADE;
+		alpha *= clamp01((depth - EYE_NEAR) / fade);
 		if (alpha < 0.004f)
 			continue;
 		const float share = depth < SORT_REACH ? depth / SORT_REACH : 1.0f;
@@ -497,6 +584,7 @@ uint32_t smoke_sprites(const Smoke *smoke, Vec3 eye, Vec3 forward, float near_ra
 		sprite->alpha = alphas[n];
 		sprite->glow = puff->glow;
 		sprite->shape = puff->shape;
+		sprite->lit = puff->lit < 0.0f ? 1.0f : puff->lit;
 	}
 	return count - over;
 }

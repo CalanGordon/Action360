@@ -531,6 +531,20 @@ static void check_smoke(void)
 	check("smoke: from inside a cloud fewer puffs are drawn, and they fill a third of what all of them would or less",
 		thin_count > 40 && thick_count * 3 < thin_count * 2 && thick_fill * 3.0f < thin_fill && thick_count > 0);
 	check("smoke: and those few are thick: nothing shows through the cloud about the eye", thickest > 0.9f);
+	// Smoke shades smoke: with the sun low to one side of the screen, its sunward puffs are in the light and those
+	// behind them are not, and none is black.
+	{
+		smoke_shade(&smoke, vec3_normalize(vec3(-1.0f, 0.5f, 0.0f)), 100000000u);
+		const uint32_t lit_count = smoke_sprites(&smoke, eye, forward, 400.0f, 15.0f, NEVER_MERGE, sprites, SMOKE_PUFFS);
+		float darkest = 1.0f, brightest = 0.0f, mean = 0.0f;
+		for (uint32_t i = 0; i < lit_count; i++) {
+			darkest = sprites[i].lit < darkest ? sprites[i].lit : darkest;
+			brightest = sprites[i].lit > brightest ? sprites[i].lit : brightest;
+			mean += sprites[i].lit / (float)lit_count;
+		}
+		check("smoke: a cloud shades itself: its sunward puffs are lit, those behind them dark, and none black",
+			lit_count > 100 && brightest > 0.9f && darkest < 0.45f && darkest >= 0.1f && mean > 0.15f && mean < 0.9f);
+	}
 	smoke_run(&smoke, 35.0f);
 	check("smoke: three quarters of a minute on the screen has gone", smoke_count(&smoke) == 0);
 
@@ -540,6 +554,53 @@ static void check_smoke(void)
 	smoke_run(&smoke, 0.5f);
 	check("smoke: two hundred bursts at once fill the air and no more",
 		smoke_count(&smoke) > SMOKE_PUFFS / 2 && smoke_count(&smoke) <= SMOKE_PUFFS && smoke_sound(&smoke, &highest));
+
+	// Three puffs in still air under a sun straight overhead: one under another, and one off to a side.
+	{
+		static Smoke cloud;
+		static const float pale[3] = { 0.8f, 0.8f, 0.8f };
+		const Vec3 overhead = vec3(0.0f, 1.0f, 0.0f);
+		smoke_start(&cloud, vec3(0.0f, 0.0f, 0.0f), NULL, NULL);
+		smoke_puff(&cloud, vec3(0.0f, 10.0f, 0.0f), 4.0f, pale);
+		smoke_puff(&cloud, vec3(0.0f, 13.0f, 0.0f), 4.0f, pale);
+		smoke_puff(&cloud, vec3(30.0f, 10.0f, 0.0f), 4.0f, pale);
+		const uint32_t unshaded = smoke_sprites(&cloud, vec3(10.0f, 11.0f, -60.0f), vec3(0.0f, 0.0f, 1.0f), 400.0f, 15.0f,
+			NEVER_MERGE, sprites, SMOKE_PUFFS);
+		check("smoke: a puff nothing has shaded yet is drawn in full light",
+			unshaded == 3 && sprites[0].lit == 1.0f && sprites[1].lit == 1.0f && sprites[2].lit == 1.0f);
+		smoke_shade(&cloud, overhead, 1);
+		const uint32_t shaded = smoke_sprites(&cloud, vec3(10.0f, 11.0f, -60.0f), vec3(0.0f, 0.0f, 1.0f), 400.0f, 15.0f,
+			NEVER_MERGE, sprites, SMOKE_PUFFS);
+		float under = -1.0f, over = -1.0f, beside = -1.0f;
+		for (uint32_t i = 0; i < shaded; i++) {
+			if (sprites[i].at.x > 20.0f)
+				beside = sprites[i].lit;
+			else if (sprites[i].at.y > 11.5f)
+				over = sprites[i].lit;
+			else
+				under = sprites[i].lit;
+		}
+		check("smoke: the puff under another is in its shade, however few pairs a frame may look at",
+			shaded == 3 && under > 0.1f && under < 0.4f);
+		check("smoke: the one over it and the one off to a side are in the sun", over > 0.99f && beside > 0.99f);
+		// The sun the other way: the shade is the other puff's.
+		smoke_shade(&cloud, vec3(0.0f, -1.0f, 0.0f), 100000000u);
+		smoke_shade(&cloud, vec3(0.0f, -1.0f, 0.0f), 100000000u);
+		smoke_shade(&cloud, vec3(0.0f, -1.0f, 0.0f), 100000000u);
+		smoke_shade(&cloud, vec3(0.0f, -1.0f, 0.0f), 100000000u);
+		const uint32_t turned = smoke_sprites(&cloud, vec3(10.0f, 11.0f, -60.0f), vec3(0.0f, 0.0f, 1.0f), 400.0f, 15.0f,
+			NEVER_MERGE, sprites, SMOKE_PUFFS);
+		for (uint32_t i = 0; i < turned; i++) {
+			if (sprites[i].at.x > 20.0f)
+				beside = sprites[i].lit;
+			else if (sprites[i].at.y > 11.5f)
+				over = sprites[i].lit;
+			else
+				under = sprites[i].lit;
+		}
+		check("smoke: with the light the other way the shade moves to the other puff, a part of the way each time",
+			turned == 3 && under > 0.9f && under < 1.0f && over < 0.4f && beside > 0.99f);
+	}
 }
 
 int main(void)

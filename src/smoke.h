@@ -70,6 +70,9 @@ typedef struct {
 	// How many times larger to the eye than the merging angle it may be before it and those about it are drawn as
 	// fewer: 1 for a puff of a cloud of hundreds, more for one of a few, which are missed when they go.
 	float whole;
+	// How much of the sun's light reaches it through the smoke between it and the sun, 0 to 1 (smoke_shade); under 0
+	// until that is first worked out.
+	float lit;
 } SmokePuff;
 
 enum {
@@ -104,6 +107,8 @@ typedef struct {
 	uint32_t made;
 	// How many times the clock has been run.
 	uint32_t steps;
+	// Where smoke_shade goes on from.
+	uint32_t shade_next;
 	uint32_t random;
 	// The wind, metres a second.
 	Vec3 wind;
@@ -114,6 +119,11 @@ typedef struct {
 // How large a puff may be to the eye, its size over its distance, before it and those about it are drawn as fewer,
 // thicker ones: what a cloud the eye is in costs the GPU. To be tuned on the console.
 #define SMOKE_MERGE_ANGLE 0.11f
+// How far a puff's ball of smoke reaches from its middle, as a share of the puff's size: its picture's cloud is that
+// wide. What draws a puff asks how much of the ball lies before what stands behind it.
+#define SMOKE_BALL_REACH 0.4f
+// How many pairs of puffs a frame looks at to shade the smoke by itself (smoke_shade): what it costs the CPU.
+#define SMOKE_SHADE_PAIRS 12000u
 
 // A puff as a frame draws it.
 typedef struct {
@@ -125,6 +135,8 @@ typedef struct {
 	float alpha;
 	float glow;
 	uint8_t shape;
+	// How much of the sun's light reaches it, 0 to 1.
+	float lit;
 } SmokeSprite;
 
 void smoke_start(Smoke *smoke, Vec3 wind, SmokeGround ground, void *ground_context);
@@ -145,6 +157,10 @@ void smoke_fire(Smoke *smoke, Vec3 at, float wide, float wait, float seconds);
 void smoke_puff(Smoke *smoke, Vec3 at, float size, const float colour[3]);
 // Runs the clock.
 void smoke_step(Smoke *smoke, float seconds);
+// Works out how much of the sun's light reaches puffs through the smoke between them and the sun, which lies along a
+// unit vector: a cloud's far side from the sun, and its inside, are darker than its near side. Every new puff, and
+// as many of the rest, each in its turn, as so many pairs of puffs looked at pay for: a frame's share.
+void smoke_shade(Smoke *smoke, Vec3 to_sun, uint32_t pairs);
 // How many puffs are in the air.
 uint32_t smoke_count(const Smoke *smoke);
 // The puffs to draw for an eye that looks along a unit vector, the farthest first, under the two radii; no more than

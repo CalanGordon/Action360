@@ -209,9 +209,9 @@ What is here so far: phase two, a map to test on.
   the console's picture. `preview_ground.jpg` is the cleaned photograph of the ground itself, and
   `preview_hit_*.jpg` a house and a larger building after `bake_trial.c` hit them as the gun does, wreckage
   and insides drawn: look at these after any change to what breaks. `preview_smoke_*.jpg` are smoke run by the
-  console's own rules and drawn as its shaders draw it: the tank's smoke shells from behind the tank and from
-  high to one side, a burst as it goes off and a second on, and a fire; `preview_smoke_shapes.jpg` is the sixteen
-  clouds themselves. Look at these after any change to smoke.
+  console's own rules and drawn as its shaders draw it, small first and laid over: the tank's smoke shells from
+  behind the tank and from high to one side, a burst as it goes off and a second on, and a fire;
+  `preview_smoke_shapes.jpg` is the sixteen clouds themselves. Look at these after any change to smoke.
 - `src/world.c`, `src/world.h`: the land, 1,024 cells of 4 m each way, which pieces of it a frame draws at which
   level of detail, and the border: whether a place is inside it, and the clock that runs outside it. Plain C with
   no xsdk call, so `tests/host_test.c` runs it on GitHub's machine. The land is the ground: nothing lies over it.
@@ -241,30 +241,45 @@ What is here so far: phase two, a map to test on.
   eye is in would otherwise cost dozens of screens (xsdk's `docs/HARDWARE.md` has the console's pixel rates).
   A burst's few puffs and a fire's flames are let grow three times as large to the eye first (`whole`), as one
   of a few is missed when it goes, and a flash never goes.
+  `smoke_shade` works out how much of the sun's light reaches each puff through the puffs between it and the
+  sun (`lit`): a cloud's far side and its inside are darker than its sunward side. It looks at
+  `SMOKE_SHADE_PAIRS` pairs of puffs a frame, every new puff at once and the rest in their turn.
   Plain C with no xsdk call: `tests/host_test.c` runs it and the baker's previews draw with it.
-- `src/smoke_draw.c`, `src/shaders/smoke.*`: the puffs on the GPU. Each is a square facing the eye whose corners
-  the CPU writes each frame, into one of three blocks in turn (a block comes round only after the GPU is done
-  with it). The vertex shader works out how much of the sun's and the sky's light comes from each of the
-  cloud's six sides, and the pixel shader weighs the cloud's two pictures by it. It is the only thing drawn
-  with blending, after everything else, tested against depth and writing none. `SMOKE_MERGE_ANGLE` in `src/smoke.h` is the
-  smoke's cost on the GPU, to be tuned on the console: the `run:` lines say how many puffs a frame drew and how
-  many screens they covered.
+- `src/smoke_draw.c`, `src/shaders/smoke.*`, `src/shaders/blit.*`: the puffs on the GPU. Each is a square facing
+  the eye whose corners the CPU writes each frame, into one of three blocks in turn (a block comes round only
+  after the GPU is done with it), and it stands for a ball of smoke (`SMOKE_BALL_REACH`). The frame's depth is
+  first copied to a picture, with nothing cleared (`xsdk_gpu_set_resolve_clears`), and the pixel shader asks it
+  how far off what is behind stands: the smoke shows by how much of the ball's depth lies before that, so a
+  puff sinks into the ground and walls with no line, and thins as the eye passes through it. The vertex shader
+  works out how much of the sun's and the sky's light comes from each of the cloud's six sides, and the pixel
+  shader weighs the cloud's two pictures by it and by `lit`. Smoke is the only thing drawn with blending, after
+  everything else, and it is drawn one of two ways: small first, into a target of half the screen's size each
+  way in eDRAM's spare tiles, which is copied out and laid over the screen (a quarter of the pixels; the
+  shader's depth is its only depth test, and edges before smoke are a pixel soft); or at the screen's own size,
+  tested against the frame's depth as well. Small first is used once the checks have seen it come out right;
+  the right bumper switches between the two. A pixel's middle is on whole coordinates on this GPU, which is why
+  the depth is asked a quarter of a texel on and the small picture laid over half a texel on.
+  `SMOKE_MERGE_ANGLE` in `src/smoke.h` is the smoke's cost on the GPU, to be tuned on the console: the `run:`
+  lines say how many puffs a frame drew, how many screens they covered, and how many frames drew it small.
 - `src/main.c`: the controls, the text, the gun (the right trigger; a shell falls as it flies and bursts on the
   first piece or ground in its way, within `WRECK_BLAST_REACH`), the smoke shells (the left bumper, every twelve
   seconds), the hull breaking what it drives into, the dust of what goes and the fire of a building that comes
   down whole, the border's clock (ten seconds past the border, counted on the screen, then back to the start),
-  and the checks: plain views read back at the start (frames 1 to 5 show flat colours for a moment). The first
+  and the checks: plain views read back at the start (frames 1 to 10 show flat colours for a moment). The first
   learns which way round the console takes a face's front; the next three fail on a hole in the ground; the
-  fifth is one puff of smoke before the eye, which must show in the middle of the screen, lit, and nowhere
-  else. Before the first frame a building is brought down on a second set of books (`check_collapse`), and the
-  frame rate is judged only on frames at the radii the app starts with. The `run:` lines say what a frame's
-  arithmetic and its draws each cost.
+  rest are each of one puff of smoke: before the sky at the screen's size (it must show in the middle, lit, and
+  nowhere else); up and to the left, drawn small first (it must land there, as large); far under the ground
+  (nothing may show); and half in the ground seen at a slant (its top must show and its bottom not, which the
+  depth read upside down would reverse), the last two drawn both ways. Before the first frame a building is
+  brought down on a second set of books (`check_collapse`), and the frame rate is judged only on frames at the
+  radii the app starts with. The `run:` lines say what a frame's arithmetic and its draws each cost; one frame
+  in 240 waits for the GPU (`gpu_done`) to learn how long it took over all but the smoke and over the smoke.
 
 Still to come, in the order agreed with the user: fire that is flames and not only smoke lit from under, and
-fires burning on the map from the start; grass and rubbish in the wind; sound. Known gaps in smoke: a puff meets
-the ground and walls in a hard line (it is not yet softened by the depth behind it), smoke in a building's
-shadow is lit as if in the sun, it is drawn at the screen's full size (a smaller picture of it, laid over, would
-let clouds be finer close by), and it passes through walls. Known gaps in what breaks: the sun's baked shadow of
+fires burning on the map from the start; grass and rubbish in the wind; sound. Known gaps in smoke: smoke in a
+building's shadow is lit as if in the sun; drawn small first, smoke behind a thin thing's edge is a pixel soft
+there (the small picture could be laid over by the depth beside each pixel); smoke throws no shadow on the
+ground; and it passes through walls. Known gaps in what breaks: the sun's baked shadow of
 a fallen building stays on the ground, wreckage falls through the floors under it and through standing walls,
 shards are plain broken slabs whatever broke, and trees and what stands past the border don't break.
 

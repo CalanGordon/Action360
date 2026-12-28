@@ -41,6 +41,8 @@ set_source_files_properties(src/assets.c PROPERTIES
 # GLSL goes through glslang and xost's compiler into app_shaders.h (src/ground.c). The workflow builds glslang, which
 # the toolchain release doesn't hold (CLAUDE.md, "Not in the toolchain release"), and puts it where xsdk looks for it.
 xsdk_add_shaders(app
+	src/shaders/blit.frag
+	src/shaders/blit.vert
 	src/shaders/ground.frag
 	src/shaders/ground.vert
 	src/shaders/object.frag
